@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -8,6 +8,12 @@ import './style.css';
 const BASE = import.meta.env.BASE_URL;
 const REPO = 'https://github.com/Ramchike/athletics-reviews/blob/main/';
 const { review, programme, clips, docs } = data;
+const GuideContent = lazy(() => import('./guides.jsx'));
+const GUIDES = {
+  plan: { file: 'ramir-60-100.md', title: 'План на четыре недели' },
+  videos: { file: 'sprint-videos-2026-11.md', title: '25 видео с таймкодами' },
+  sources: { file: 'sprint-evidence-2026-11.md', title: 'Исследования и практика тренеров' },
+};
 const PEOPLE = ['ramir', 'misha'];
 const NAME = { ramir: 'Рамир', misha: 'Миша' };
 const EXERCISE = Object.fromEntries(programme.exercises.map(exercise => [exercise.id, exercise]));
@@ -28,7 +34,7 @@ const PAGES = [
 // Hash routing keeps GitHub Pages free of 404s: #/path, #/technique/<anchor>.
 function parseHash() {
   const [page = 'train', arg = ''] = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split('/');
-  return { page: PAGES.some(([id]) => id === page) ? page : 'train', arg };
+  return { page: (PAGES.some(([id]) => id === page) || Object.hasOwn(GUIDES, page)) ? page : 'train', arg };
 }
 
 // Scroll only when the page or anchor changes; filters and opened cards keep the position.
@@ -65,6 +71,11 @@ function docLink(href) {
   const [file, anchor = ''] = href.split('#');
   const name = file.split('/').pop();
   if (!file) return `#/${parseHash().page}/${anchor}`;
+  if (!/^https?:/.test(href)) {
+    const guide = Object.entries(GUIDES).find(([, item]) => item.file === name);
+    if (guide) return `#/${guide[0]}${anchor ? '/' + anchor : ''}`;
+    if (file.startsWith('../reviews/assets/')) return BASE + file.slice(3);
+  }
   if (name === 'technique.md') return `#/technique/${anchor}`;
   if (name === 'roadmap.md') return '#/path';
   return new URL(href, REPO + 'docs/').href;
@@ -138,7 +149,7 @@ function OwnClip({ id, clip }) {
   );
 }
 
-function Exercise({ id, who }) {
+function Exercise({ id, who, dose }) {
   const exercise = EXERCISE[id];
   const own = selected(who).filter(person => exercise.own?.[person]);
   return (
@@ -148,7 +159,7 @@ function Exercise({ id, who }) {
         <span>{exercise.ru}</span>
       </summary>
       <dl>
-        <div className="row"><dt>Сколько</dt><dd>{exercise.dose}</dd></div>
+        <div className="row"><dt>Сколько</dt><dd>{dose ?? exercise.dose}</dd></div>
         <div className="row"><dt>Главное</dt><dd>{exercise.key}</dd></div>
         {exercise.angle && <div className="row"><dt>Углы</dt><dd>{exercise.angle}</dd></div>}
       </dl>
@@ -172,11 +183,11 @@ function StageBanner({ who }) {
   return (
     <div className="banner">
       {selected(who).map(id => {
-        const { index, stage } = currentStage(id);
+        const { stage } = currentStage(id);
         if (!stage) return null;
         return (
           <a key={id} className={`banner-row ${id}`} href={`#/path/${stage.id}`}>
-            <span className="eyebrow"><i className={`dot ${id}`} />{NAME[id]} · этап {index + 1} из {programme.stages.length} · {stage.title}</span>
+            <span className="eyebrow"><i className={`dot ${id}`} />{NAME[id]} · текущая задача · {stage.title}</span>
             <b>{stage.focus[id]}</b>
           </a>
         );
@@ -186,22 +197,24 @@ function StageBanner({ who }) {
 }
 
 function TrainPage({ who }) {
-  const [sessionId, setSessionId] = useStored('session', programme.sessions[0].id);
+  const [sessionId, setSessionId] = useStored('training-session-v2', programme.sessions[0].id);
   const [done, setDone] = useStored('done', {});
-  const session = programme.sessions.find(item => item.id === sessionId) ?? programme.sessions[0];
+  const sessions = programme.sessions.filter(item => !PEOPLE.includes(who) || !item.athlete || item.athlete === who);
+  const session = sessions.find(item => item.id === sessionId) ?? sessions[0];
   const toggle = key => setDone(state => ({ ...state, [key]: !state[key] }));
   const count = session.blocks.filter((_, index) => done[`${session.id}:${index}`]).length;
   return (
     <>
       <StageBanner who={who} />
-      {programme.sessions.length > 1 ? (
+      {sessions.length > 1 ? (
         <div className="tabs" role="group" aria-label="Тренировка">
-          {programme.sessions.map(item => (
+          {sessions.map(item => (
             <button key={item.id} type="button" aria-pressed={item.id === session.id} onClick={() => setSessionId(item.id)}>{item.title}</button>
           ))}
         </div>
       ) : <h2 className="session-title">{session.title}</h2>}
       <p className="muted">{session.note}</p>
+      {session.athlete === 'ramir' && <p className="muted"><a href="#/plan">Полный план</a> · <a href="#/videos">25 видео с таймкодами</a> · <a href="#/sources">Источники</a></p>}
       <div className="session-progress">
         <div className="meter"><i style={{ width: `${(count / session.blocks.length) * 100}%` }} /></div>
         <span>{count} / {session.blocks.length}</span>
@@ -220,7 +233,7 @@ function TrainPage({ who }) {
                 <b>{block.title}</b>
               </label>
               {block.note && <p className="muted">{block.note}</p>}
-              {block.exercises.map(id => <Exercise key={id} id={id} who={who} />)}
+              {block.exercises.map(id => <Exercise key={id} id={id} who={session.athlete ?? who} dose={block.doses?.[id]} />)}
             </li>
           );
         })}
@@ -243,7 +256,7 @@ function TimeBar() {
         <span className="now" style={{ left: at(now.value) }}>{now.label}</span>
       </div>
       <ul className="marks">
-        <li><b>{now.label}</b> сейчас ({now.when})</li>
+        <li><b>{now.label}</b> · {now.when}</li>
         {marks.map(mark => <li key={mark.value}><b>{mark.label}</b> {mark.note}</li>)}
       </ul>
     </section>
@@ -306,6 +319,7 @@ function PathPage({ who }) {
       <section className="hero">
         <h1>Путь</h1>
         <TimeBar />
+        {who !== 'misha' && <p>{programme.ramir60}</p>}
         <Steps who={who} />
       </section>
       {programme.stages.map((stage, index) => <Stage key={stage.id} stage={stage} index={index} who={who} />)}
@@ -422,7 +436,9 @@ function App() {
   return (
     <>
       <Header page={page} who={who} setWho={setWho} />
-      <main className="site-main">{pages[page]}</main>
+      <main className="site-main">{Object.hasOwn(GUIDES, page) ? (
+        <article><a href="#/train">← К тренировке</a><h1>{GUIDES[page].title}</h1><Suspense fallback={<p>Загружаю материал…</p>}><GuideContent page={page} Markdown={Markdown} /></Suspense></article>
+      ) : pages[page]}</main>
       <footer className="site-footer"><a href="https://github.com/Ramchike/athletics-reviews">Исходники на GitHub</a></footer>
     </>
   );

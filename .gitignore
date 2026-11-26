@@ -28,3 +28,6 @@ website/node_modules/
 website/dist/
 website/public/
 website/src/project-data.json
+
+# Local chat history and cross-project notes
+/local/
