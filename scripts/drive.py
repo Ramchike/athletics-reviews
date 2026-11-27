@@ -28,10 +28,12 @@ def list_folder(value):
 
 
 def size(file_id):
-    response = requests.get(f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t",
-                            headers={"Range": "bytes=0-0"}, timeout=30)
-    match = re.search(r"/(\d+)$", response.headers.get("Content-Range", ""))
-    return int(match.group(1)) if match else None
+    url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+    with requests.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=30) as response:
+        if response.status_code != 206:
+            return None
+        match = re.fullmatch(r"bytes 0-0/([1-9]\d*)", response.headers.get("Content-Range", ""))
+        return int(match.group(1)) if match else None
 
 
 if __name__ == "__main__":
@@ -39,4 +41,5 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     for file_id, name in list_folder(sys.argv[1]):
         bytes_ = size(file_id)
-        print(f"{file_id}\t{name}\t{bytes_ / 1e6:.0f} MB" if bytes_ else f"{file_id}\t{name}\t(no access)")
+        label = f"{bytes_ / 1e6:.0f} MB" if bytes_ is not None else "(size unknown)"
+        print(f"{file_id}\t{name}\t{label}")
