@@ -1,3 +1,5 @@
+import { projectX } from './line.mjs';
+
 export function clockSample(t0, t1, t2, t3) {
   return { offset: ((t1 - t0) + (t2 - t3)) / 2, rtt: (t3 - t0) - (t2 - t1) };
 }
@@ -22,17 +24,25 @@ export function estimateClock(samples, now) {
 
 export const stableClock = clock => clock && clock.uncertainty <= 100;
 
-export function crossing(before, after, line, direction) {
-  if (!before || after.t <= before.t || after.t - before.t > 85
-    || (before.x - line) * direction >= 0 || (after.x - line) * direction < 0) return null;
-  return before.t + (after.t - before.t) * (line - before.x) / (after.x - before.x);
+export function cropAroundLine(width, line, fraction) {
+  const cropWidth = Math.max(1, Math.round(width * fraction));
+  const left = Math.max(0, Math.min(width - cropWidth, Math.round(width * line - cropWidth / 2)));
+  return { left, width: cropWidth };
 }
 
-export function torsoPoint(landmarks, direction) {
+export function crossing(before, after, line, direction, slope = 0) {
+  if (!before || after.t <= before.t || after.t - before.t > 85) return null;
+  const start = slope ? projectX(before, slope) : before.x;
+  const end = slope ? projectX(after, slope) : after.x;
+  if ((start - line) * direction >= 0 || (end - line) * direction < 0) return null;
+  return before.t + (after.t - before.t) * (line - start) / (end - start);
+}
+
+export function torsoPoint(landmarks, direction, slope = 0) {
   const torso = [11, 12, 23, 24].map(index => landmarks[index]);
   if (torso.some(point => !point || point.visibility < 0.45
     || !Number.isFinite(point.x) || !Number.isFinite(point.y))) return null;
-  return torso.reduce((edge, point) => (point.x - edge.x) * direction > 0 ? point : edge);
+  return torso.reduce((edge, point) => (projectX(point, slope) - projectX(edge, slope)) * direction > 0 ? point : edge);
 }
 
 export function elapsedMs(start, finish) {

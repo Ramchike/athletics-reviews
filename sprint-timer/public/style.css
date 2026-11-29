@@ -132,7 +132,7 @@ fieldset { margin: 0; padding: 0; border: 0; }
 .connection.good::before { background: #4a633f; }
 .viewfinder { position: relative; overflow: hidden; border-radius: 11px; background: #20231d; line-height: 0; }
 video { display: block; width: 100%; height: auto; }
-.finish-line { position: absolute; left: 50%; top: 0; height: 100%; width: 2px; background: #e5fa78; pointer-events: none; }
+.finish-line { position: absolute; inset: 0; background: #e5fa78; pointer-events: none; clip-path: polygon(50% 0, calc(50% + 2px) 0, calc(50% + 2px) 100%, 50% 100%); }
 #torso-point { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #fa8d69; outline: 1px solid #141612; transform: translate(-50%,-50%); pointer-events: none; }
 input[type=range] { width: 100%; accent-color: var(--accent); }
 .record-preview { border-radius: 11px; max-height: 190px; object-fit: contain; background: #20231d; }

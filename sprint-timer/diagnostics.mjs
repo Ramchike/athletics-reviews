@@ -63,16 +63,21 @@ const fields = {
   model_ready: ['elapsedMs', 'inputWidth'],
   camera_failed: ['reason'],
   camera_stopped: [],
-  line_check: ['enabled', 'line', 'direction'],
+  line_check: ['enabled', 'line', 'slope', 'direction'],
   frame_window: ['windowMs', 'frames', 'skipped', 'badStamp', 'pose', 'torso', 'preGate', 'over85',
-    'meanModelMs', 'maxModelMs', 'meanFrameMs', 'maxFrameMs', 'maxCallbackMs', 'camera', 'line', 'direction', 'frameT', 'check'],
-  line_crossing: ['camera', 'frameMs', 'line', 'direction', 'beforeX', 'afterX', 't', 'modelMs', 'check', 'over85'],
+    'meanModelMs', 'maxModelMs', 'meanFrameMs', 'maxFrameMs', 'maxCallbackMs', 'camera', 'line', 'slope', 'direction', 'frameT', 'check'],
+  line_crossing: ['camera', 'frameMs', 'line', 'slope', 'direction', 'beforeX', 'afterX', 'beforeY', 'afterY', 't', 'modelMs', 'check', 'over85'],
+  finish_setup: ['ready', 'line', 'slope', 'direction'],
   prepare_clock: ['rttMs', 'syncMs', 'offsetMs', 'samples', 'clockOk', 'hidden', 'onTimer', 'ready', 'hasCamera'],
   start_setup_failed: ['reason', 'mode'],
   audio_schedule: ['audio', 'marginMs', 'leadMs', 'reason'],
   event_send: ['audio', 'camera', 'frameMs', 't', 'syncMs', 'rttMs', 'sent'],
   result_received: ['arrivalMs', 'restored'],
   replay_failed: [],
+  recording_started: [],
+  recording_failed: ['reason'],
+  recording_saved: ['bytes'],
+  result_voice_failed: [],
   socket_resumed: ['code'],
   visibility: ['hidden'],
   client_error: ['reason'],
@@ -84,7 +89,7 @@ const enums = {
   facing: ['user', 'environment', 'left', 'right'],
   reason: ['unsupported', 'get_media', 'play', 'wasm', 'model', 'inference', 'frame_processing', 'track_ended',
     'not_running', 'late', 'interrupted', 'audio', 'microphone', 'camera', 'script', 'promise', 'socket_message',
-    'permissions', 'no_device', 'device_busy'],
+    'permissions', 'no_device', 'device_busy', 'recording_no_track', 'recording_start', 'recording_interrupted', 'recording_empty'],
 };
 const booleans = new Set(['enabled', 'check', 'clockOk', 'hidden', 'onTimer', 'ready', 'hasCamera', 'sent', 'restored']);
 
@@ -99,7 +104,7 @@ export function clientDiagnostics(message) {
     }
   }
   const { trace, traceId } = message.data ?? {};
-  if (['line_check', 'line_crossing', 'frame_window'].includes(message.event)
+  if (['line_check', 'line_crossing', 'frame_window', 'recording_started', 'recording_failed', 'recording_saved'].includes(message.event)
     && typeof traceId === 'string' && /^[0-9a-f-]{36}$/.test(traceId)) data.traceId = traceId;
   if (message.event === 'frame_window' && Array.isArray(trace)) {
     data.trace = trace.slice(0, 120).filter(row => Array.isArray(row) && row.length === 4

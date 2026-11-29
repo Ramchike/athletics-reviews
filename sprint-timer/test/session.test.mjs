@@ -65,9 +65,10 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
     data: { frames: 34, meanFrameMs: 31.1, maxModelMs: 36, camera: 'presentation', athlete: 'Рамир', photo: 'data:image' } });
   resumed.send({ type: 'event', id: run.id, t: run.go + 120, syncMs: 4, frameMs: 86, camera: 'capture' });
   const finishOffset = 120;
+  const deliveryDelayMs = Number(process.env.STVOR_TEST_DELIVERY_MS ?? 275);
   const startEvent = { type: 'event', id: run.id, t: run.go, syncMs: 2, rttMs: 15, audio: 'output' };
   start.send(startEvent);
-  await delay(Math.max(0, run.go - performance.now() + finishOffset) + 275);
+  await delay(Math.max(0, run.go - performance.now() + finishOffset) + deliveryDelayMs);
   resumed.send({ type: 'event', id: run.id, t: run.go + finishOffset, syncMs: 4, frameMs: 16.7, camera: 'capture' });
   const first = await start.get('result');
   assert.equal(first.duration, finishOffset);
@@ -76,7 +77,7 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   assert.equal(first.startRttMs, 15);
   assert.equal(first.finishRttMs, 8);
   assert.equal(first.finishAt, run.go + finishOffset);
-  assert.ok(first.finishToServerMs >= 250);
+  assert.ok(first.finishToServerMs >= deliveryDelayMs - 25);
   assert.deepEqual(first, await resumed.get('result'));
   const findEntry = event => entries.find(entry => entry.runId === run.id && entry.event === event);
   assert.equal(findEntry('event_rejected').data.reason, 'frame');

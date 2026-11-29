@@ -34,6 +34,28 @@
         <h1 id="room-title" tabindex="-1"></h1>
         <button class="quiet" id="leave">Выйти</button>
       </div>
+      <div id="finish-controls" hidden class="panel">
+        <p id="camera-instructions">Поставь телефон сбоку на высоте груди. Совмести метку с ближним краем финишной черты.</p>
+        <button id="camera-button" class="primary">Включить камеру <span>↗</span></button>
+        <div id="camera-settings" hidden>
+          <div class="viewfinder">
+            <video id="camera" autoplay playsinline muted></video>
+            <div class="finish-line" id="finish-line" aria-hidden="true"></div>
+            <div id="torso-point" aria-hidden="true" hidden></div>
+          </div>
+          <label for="line">Положение линии в кадре</label>
+          <input id="line" type="range" min="25" max="75" step="0.1" value="50">
+          <label for="line-slope">Наклон линии</label>
+          <input id="line-slope" type="range" min="-32" max="32" step="0.1" value="0">
+          <button id="suggest-line" type="button" class="quiet">Предложить линию</button>
+          <label for="direction">Направление бега в кадре</label>
+          <select id="direction"><option value="1">Слева направо →</option><option value="-1">Справа налево ←</option></select>
+          <p id="camera-metrics" class="detail"></p>
+          <button id="ready" class="primary" disabled>Финиш готов <span>↗</span></button>
+          <button id="check-finish" class="quiet" disabled>Проверить проход</button>
+          <p id="check-instructions" class="detail" role="status" hidden></p>
+        </div>
+      </div>
       <p id="room-status" class="connection" aria-live="polite"></p>
       <p id="diagnostic-id" class="label" hidden></p>
 
@@ -77,25 +99,6 @@
         </form>
       </div>
 
-      <div id="finish-controls" hidden class="panel">
-        <p id="camera-instructions">Поставь телефон сбоку на высоте груди. Совмести вертикаль с ближним краем финишной черты.</p>
-        <button id="camera-button" class="primary">Включить камеру <span>↗</span></button>
-        <div id="camera-settings" hidden>
-          <div class="viewfinder">
-            <video id="camera" autoplay playsinline muted></video>
-            <div class="finish-line" id="finish-line" aria-hidden="true"></div>
-            <div id="torso-point" aria-hidden="true" hidden></div>
-          </div>
-          <label for="line">Положение линии в кадре</label>
-          <input id="line" type="range" min="25" max="75" value="50">
-          <label for="direction">Направление бега в кадре</label>
-          <select id="direction"><option value="1">Слева направо →</option><option value="-1">Справа налево ←</option></select>
-          <p id="camera-metrics" class="detail"></p>
-          <button id="ready" class="primary" disabled>Финиш готов <span>↗</span></button>
-          <button id="check-finish" class="quiet" disabled>Проверить проход</button>
-          <p id="check-instructions" class="detail" role="status" hidden></p>
-        </div>
-      </div>
       <details id="diagnostic-clips" class="panel" hidden>
         <summary>Записи диагностики</summary>
         <p class="detail">Видео проверок и прерванных попыток хранится на этом телефоне.</p>
@@ -118,6 +121,7 @@
           <figure><img id="photo-before" alt="Туловище перед финишной линией"><figcaption>До линии</figcaption></figure>
           <figure><img id="photo-after" alt="Туловище после финишной линии"><figcaption>После линии</figcaption></figure>
         </div>
+        <button id="speak-result" type="button" class="quiet" hidden>Озвучить время</button>
         <button id="current-result" type="button" class="quiet">Открыть запись</button>
         <button id="again" class="primary">Следующая попытка <span>↗</span></button>
       </div>

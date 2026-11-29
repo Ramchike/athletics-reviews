@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clockSample, crossing, elapsedMs, estimateClock, stableClock, torsoPoint } from '../public/timing.mjs';
+import { clockSample, cropAroundLine, crossing, elapsedMs, estimateClock, stableClock, torsoPoint } from '../public/timing.mjs';
 
 test('clock samples separate path delay from server processing time', () => {
   assert.deepEqual(clockSample(100, 630, 642, 172), { offset: 500, rtt: 60 });
@@ -25,6 +25,12 @@ test('hands and feet cannot trigger the torso crossing', () => {
   assert.equal(torsoPoint(pose, -1), pose[12]);
   pose[24].visibility = 0.2;
   assert.equal(torsoPoint(pose, 1), null);
+});
+
+test('the inference crop keeps the marked line even near either edge', () => {
+  assert.deepEqual(cropAroundLine(960, 0.5, 0.65), { left: 168, width: 624 });
+  assert.deepEqual(cropAroundLine(960, 0.25, 0.65), { left: 0, width: 624 });
+  assert.deepEqual(cropAroundLine(960, 0.75, 0.65), { left: 336, width: 624 });
 });
 
 test('clock estimate intersects compatible bounds and increases uncertainty for conflicting probes', () => {

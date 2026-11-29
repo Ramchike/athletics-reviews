@@ -26,6 +26,7 @@ const files = new Map([
   ['/start-audio.mjs', ['public/start-audio.mjs', 'text/javascript']],
   ...['marks', 'set', 'shot'].map(name => [`/audio/${name}.wav`, [`public/audio/${name}.wav`, 'audio/wav']]),
   ['/finish.mjs', ['public/finish.mjs', 'text/javascript']],
+  ['/line.mjs', ['public/line.mjs', 'text/javascript']],
   ['/timing.mjs', ['public/timing.mjs', 'text/javascript']],
   ['/pose.task', ['public/pose.task', 'application/octet-stream']],
   ['/vendor/vision_bundle.mjs', ['node_modules/@mediapipe/tasks-vision/vision_bundle.mjs', 'text/javascript']],

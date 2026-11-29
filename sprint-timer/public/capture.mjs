@@ -21,14 +21,23 @@ function recordings() {
   return database;
 }
 
-export function recordAttempt(stream) {
-  if (!window.MediaRecorder || !stream?.getVideoTracks().some(track => track.readyState === 'live')) return;
-  try {
-    const mimeType = ['video/mp4', 'video/webm;codecs=vp8', 'video/webm'].find(type => MediaRecorder.isTypeSupported(type));
-    const recorder = new MediaRecorder(stream, { videoBitsPerSecond: 1_200_000, ...(mimeType && { mimeType }) });
+export function recordAttempt(stream, diagnostic = () => {}) {
+  const Recorder = window.MediaRecorder;
+  if (!Recorder || !stream?.getVideoTracks().some(track => track.readyState === 'live')) {
+    diagnostic('recording_failed', { reason: Recorder ? 'recording_no_track' : 'unsupported' });
+    return;
+  }
+  const mimeType = ['video/mp4', 'video/webm;codecs=vp8', 'video/webm']
+    .find(type => Recorder.isTypeSupported?.(type));
+  const options = mimeType ? [{ videoBitsPerSecond: 1_200_000, mimeType }, {}] : [{}];
+  for (const settings of options) {
+    let recorder;
+    try { recorder = new Recorder(stream, settings); } catch { continue; }
     const chunks = [];
     let timeout;
+    let finish;
     const clip = new Promise(resolve => {
+      finish = resolve;
       recorder.ondataavailable = event => {
         if (event.data.size) chunks.push(event.data);
       };
@@ -39,20 +48,26 @@ export function recordAttempt(stream) {
       };
       recorder.onerror = () => {
         clearTimeout(timeout);
+        diagnostic('recording_failed', { reason: 'recording_interrupted' });
         resolve(null);
       };
     });
     const stop = () => {
       clearTimeout(timeout);
-      if (recorder.state !== 'inactive') recorder.stop();
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+      } catch {
+        diagnostic('recording_failed', { reason: 'recording_interrupted' });
+        finish(null);
+      }
       return clip;
     };
-    recorder.start();
+    try { recorder.start(); } catch { continue; }
     timeout = setTimeout(stop, maxDuration);
+    diagnostic('recording_started');
     return stop;
-  } catch {
-    return undefined;
   }
+  diagnostic('recording_failed', { reason: 'recording_start' });
 }
 
 export async function storeReplay({ id, role, photos, video, diagnostic }) {

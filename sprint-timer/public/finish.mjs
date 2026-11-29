@@ -1,11 +1,17 @@
 import { FilesetResolver, PoseLandmarker } from './vendor/vision_bundle.mjs';
-import { crossing, torsoPoint } from './timing.mjs';
+import { cropAroundLine, crossing, torsoPoint } from './timing.mjs';
+import { projectX } from './line.mjs';
 import { cameraErrorName } from './diagnostics.mjs';
 
-function markCrossing(context, line, point) {
+function markCrossing(context, { line, slope }, point) {
   const { width, height } = context.canvas;
   context.fillStyle = '#e5fa78';
-  context.fillRect(line * width - 1, 0, 2, height);
+  context.beginPath();
+  context.moveTo((line - slope / 2) * width, 0);
+  context.lineTo((line + slope / 2) * width, height);
+  context.strokeStyle = '#e5fa78';
+  context.lineWidth = 2;
+  context.stroke();
   context.beginPath();
   context.arc(point.x * width, point.y * height, 5, 0, Math.PI * 2);
   context.fillStyle = '#fa8d69';
@@ -14,6 +20,7 @@ function markCrossing(context, line, point) {
 
 export async function watchFinish(video, handlers) {
   const { diagnostic = () => {} } = handlers;
+  const focus = new URLSearchParams(location.search).get('finish-focus') === '1';
   let stage = 'unsupported';
   let stream;
   let model;
@@ -43,6 +50,7 @@ export async function watchFinish(video, handlers) {
       baseOptions: { modelAssetPath: '/pose.task' },
       runningMode: 'VIDEO',
       numPoses: 1,
+      ...(focus && { minPoseDetectionConfidence: 0.35, minPosePresenceConfidence: 0.35 }),
     });
     diagnostic('model_ready', { elapsedMs: performance.now() - began, inputWidth: 640 });
   } catch (error) {
@@ -54,6 +62,8 @@ export async function watchFinish(video, handlers) {
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
+  const focusCanvas = focus ? document.createElement('canvas') : null;
+  const focusContext = focusCanvas?.getContext('2d');
   const priorFrame = document.createElement('canvas');
   const priorContext = priorFrame.getContext('2d');
   let previous;
@@ -72,7 +82,7 @@ export async function watchFinish(video, handlers) {
     if (!window) return;
     const { config, at, camera, frames, modelTotal, intervals, frameTotal, ...metrics } = window;
     diagnostic('frame_window', {
-      ...metrics, frames, camera, line: config.line, direction: config.direction, windowMs: now - at,
+      ...metrics, frames, camera, line: config.line, slope: config.slope, direction: config.direction, windowMs: now - at,
       meanModelMs: frames ? modelTotal / frames : undefined,
       meanFrameMs: intervals ? frameTotal / intervals : undefined,
       traceId: config.traceId,
@@ -89,7 +99,7 @@ export async function watchFinish(video, handlers) {
     const t = hasCapture ? metadata.captureTime : metadata.presentationTime;
     const config = handlers.config();
     if (captureMode !== camera || config.runId !== lastArmed
-      || (window && (config.line !== window.config.line || config.direction !== window.config.direction))) {
+      || (window && (config.line !== window.config.line || config.slope !== window.config.slope || config.direction !== window.config.direction))) {
       previous = null;
       flushWindow(now);
       lastPresented = lastFrameT = undefined;
@@ -131,12 +141,25 @@ export async function watchFinish(video, handlers) {
         canvas.height = height;
       }
       ctx.drawImage(video, 0, 0, width, height);
+      const crop = focus ? cropAroundLine(video.videoWidth, config.line, 0.65) : null;
+      if (crop) {
+        const focusWidth = Math.min(640, crop.width);
+        const focusHeight = Math.round(video.videoHeight * focusWidth / crop.width);
+        if (focusCanvas.width !== focusWidth || focusCanvas.height !== focusHeight) {
+          focusCanvas.width = focusWidth;
+          focusCanvas.height = focusHeight;
+        }
+        focusContext.drawImage(video, crop.left, 0, crop.width, video.videoHeight, 0, 0, focusWidth, focusHeight);
+      }
       const began = performance.now();
       stage = 'inference';
-      const pose = model.detectForVideo(canvas, now).landmarks[0];
+      const pose = model.detectForVideo(focusCanvas ?? canvas, now).landmarks[0];
       stage = 'frame_processing';
       const modelMs = performance.now() - began;
-      const point = pose ? torsoPoint(pose, config.direction) : null;
+      const detected = pose ? torsoPoint(pose, config.direction, config.slope / (crop ? crop.width / video.videoWidth : 1)) : null;
+      const point = detected && crop
+        ? { ...detected, x: (crop.left + detected.x * crop.width) / video.videoWidth }
+        : detected;
       if (window) {
         window.frames += 1;
         window.modelTotal += modelMs;
@@ -166,21 +189,22 @@ export async function watchFinish(video, handlers) {
         return;
       }
       const after = { t, x: point.x, y: point.y };
-      const crossed = crossing(previous, after, config.line, config.direction);
-      const straddles = previous && (previous.x - config.line) * config.direction < 0
-        && (after.x - config.line) * config.direction >= 0;
+      const crossed = crossing(previous, after, config.line, config.direction, config.slope);
+      const straddles = previous && (projectX(previous, config.slope) - config.line) * config.direction < 0
+        && (projectX(after, config.slope) - config.line) * config.direction >= 0;
       if (straddles) {
-        diagnostic('line_crossing', { camera, frameMs: t - previous.t, line: config.line,
+        diagnostic('line_crossing', { camera, frameMs: t - previous.t, line: config.line, slope: config.slope,
           direction: config.direction, beforeX: previous.x, afterX: after.x, t: crossed ?? undefined, modelMs,
+          beforeY: previous.y, afterY: after.y,
           check: Boolean(config.traceId), traceId: config.traceId, over85: t - previous.t > 85 }, config.runId);
       }
       if (crossed !== null) {
         flushWindow(now);
-        markCrossing(priorContext, config.line, previous);
-        markCrossing(ctx, config.line, point);
+        markCrossing(priorContext, config, previous);
+        markCrossing(ctx, config, point);
         handlers.crossed({ t: crossed, camera, frameMs: t - previous.t,
           photos: [priorFrame.toDataURL('image/jpeg', 0.78), canvas.toDataURL('image/jpeg', 0.78)] });
-      } else if ((point.x - config.line) * config.direction < 0) {
+      } else if ((projectX(point, config.slope) - config.line) * config.direction < 0) {
         if (priorFrame.width !== width || priorFrame.height !== height) {
           priorFrame.width = width;
           priorFrame.height = height;

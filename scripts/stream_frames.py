@@ -132,7 +132,7 @@ def readable_time(seconds):
     return f"{minutes}:{whole:02d},{fraction}"
 
 
-def extract(url, output, times=None, count=12, max_side=1280, lossless=False):
+def extract(url, output, times=None, count=12, max_side=1280, lossless=False, interval=None):
     output = Path(output).resolve()
     media = Path(__file__).resolve().parents[1] / "media"
     if not output.is_relative_to(media.resolve()) or output == media.resolve() or output.exists():
@@ -155,13 +155,42 @@ def extract(url, output, times=None, count=12, max_side=1280, lossless=False):
                             width=stream.width, height=stream.height,
                             stream_metadata=stream.metadata, rotation_metadata=rotation,
                             source_size_bytes=reader.size)
-            times = times if times is not None else [start + (i + 0.5) * duration / count for i in range(count)]
+            def save_frame(frame, pts, target):
+                image = frame.to_image()
+                rotation = int(round(getattr(frame, "rotation", 0)))
+                if rotation:
+                    image = image.rotate(rotation, expand=True)
+                image.thumbnail((max_side, max_side))
+                path = output / f"frame-{len(manifest['frames']):04d}.{'png' if lossless else 'jpg'}"
+                image.save(path, **({} if lossless else {"quality": 93}))
+                manifest["frames"].append({"requested_seconds": target, "pts_seconds": pts,
+                                           "rotation_applied": rotation, "file": path.name,
+                                           "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+
+            if interval:
+                first, last = interval
+                if not start <= first < last <= start + duration:
+                    raise ValueError("Requested interval outside source")
+                container.seek(int(first / stream.time_base), stream=stream, backward=True)
+                for frame in container.decode(stream):
+                    if frame.pts is None:
+                        continue
+                    pts = float(frame.pts * frame.time_base)
+                    if pts > last:
+                        break
+                    if pts >= first:
+                        save_frame(frame, pts, None)
+                if not manifest["frames"]:
+                    raise ValueError("No decoded frames in requested interval")
+                times = []
+            elif times is None:
+                times = [start + (i + 0.5) * duration / count for i in range(count)]
             if any(not math.isfinite(t) or t < start or t >= start + duration for t in times):
                 raise ValueError("Requested timestamp outside source")
             previous_target = None
             decoded = None
             previous_frame = None
-            for i, target in enumerate(times):
+            for target in times:
                 # Decode nearby targets in order, instead of repeatedly decoding
                 # the same keyframe group. Never infer an event from sampling rate.
                 if previous_target is None or target < previous_target or target - previous_target > 1:
@@ -178,16 +207,7 @@ def extract(url, output, times=None, count=12, max_side=1280, lossless=False):
                     pts = float(frame.pts * frame.time_base)
                     if pts + 1e-9 < target:
                         continue
-                    image = frame.to_image()
-                    rotation = int(round(getattr(frame, "rotation", 0)))
-                    if rotation:
-                        image = image.rotate(rotation, expand=True)
-                    image.thumbnail((max_side, max_side))
-                    path = output / f"frame-{i:04d}.{'png' if lossless else 'jpg'}"
-                    image.save(path, **({} if lossless else {"quality":93}))
-                    manifest["frames"].append({"requested_seconds": target, "pts_seconds": pts,
-                                               "rotation_applied": rotation, "file": path.name,
-                                               "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+                    save_frame(frame, pts, target)
                     previous_frame = frame
                     break
                 else:
@@ -195,7 +215,8 @@ def extract(url, output, times=None, count=12, max_side=1280, lossless=False):
                 previous_target = target
         manifest["status"] = "complete"
         sheet([output / f["file"] for f in manifest["frames"]],
-              [readable_time(f["pts_seconds"]) for f in manifest["frames"]], output / "contact-sheet.jpg")
+              [f"{f['pts_seconds']:.3f} s" if interval else readable_time(f["pts_seconds"])
+               for f in manifest["frames"]], output / "contact-sheet.jpg")
     except Exception as exc:
         manifest.update(status="failed", error=str(exc))
         raise
@@ -212,9 +233,12 @@ def main():
     source.add_argument("--url")
     source.add_argument("--drive", help="Google Drive file id (file must be shared by link)")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--at", nargs="+", type=float)
-    parser.add_argument("--span", nargs=3, type=float, metavar=("FROM", "TO", "STEP"),
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--at", nargs="+", type=float)
+    selection.add_argument("--span", nargs=3, type=float, metavar=("FROM", "TO", "STEP"),
                         help="Dense frames from FROM to TO seconds every STEP seconds")
+    selection.add_argument("--interval", nargs=2, type=float, metavar=("FROM", "TO"),
+                           help="Every original frame in a short interval, without resampling")
     parser.add_argument("--count", type=int, default=12)
     parser.add_argument("--lossless",action="store_true",help="Save PNG instead of JPEG")
     args = parser.parse_args()
@@ -227,7 +251,9 @@ def main():
         if step <= 0 or last <= first:
             parser.error("span needs FROM < TO and STEP > 0")
         times = [first + i * step for i in range(int((last - first) / step + 1e-9) + 1)]
-    result = extract(url, args.out, times, args.count, lossless=args.lossless)
+    if args.interval and not 0 < args.interval[1] - args.interval[0] <= 5:
+        parser.error("--interval must span at most 5 seconds")
+    result = extract(url, args.out, times, args.count, lossless=args.lossless, interval=args.interval)
     print(json.dumps({k: v for k, v in result.items() if k not in {"frames", "source_url", "stream_metadata"}}))
 
 
