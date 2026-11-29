@@ -51,7 +51,8 @@ try {
       socket.onMessage(raw => {
         const msg = JSON.parse(raw);
         if (msg.type === 'diagnostic') messages.push({ role, ...msg });
-        const variance = msg.type === 'sync' && STVOR_PROFILE === 'congested' ? (probe++ % 2 ? 13 : -13) : 0;
+        const jitter = STVOR_PROFILE === 'congested' || (STVOR_PROFILE === 'miss_0915' && role === 'start');
+        const variance = msg.type === 'sync' && jitter ? (probe++ % 2 ? 13 : -13) : 0;
         if (msg.type === 'sync') skew.set(msg.t0, variance);
         const extra = role === 'finish' && msg.type === 'event' ? Number(STVOR_DELAY_FINISH ?? 0) : 0;
         forward(peer, raw, up + variance + extra);
