@@ -8,6 +8,8 @@ const { STVOR_URL, STVOR_CAMERA, STVOR_CHROME, STVOR_PLAYWRIGHT = 'playwright',
 const profiles = {
   native_path: [[0, 0], [0, 0]],
   field: [[42, 73], [85, 86]],
+  // Field log has RTT only. These directions are chosen to approximate the recorded 198/159 ms pair.
+  miss_0915: [[72, 122], [78, 78]],
   congested: [[70, 65], [95, 110]],
 };
 if (!STVOR_CAMERA || !Object.hasOwn(profiles, STVOR_PROFILE)) throw new Error('Set a camera fixture and a valid profile.');
@@ -103,6 +105,7 @@ try {
   await finish.locator('#line-options summary').tap();
   await finish.locator('#direction').selectOption('-1');
   await finish.locator('#ready').tap();
+  if (STVOR_STALE_AUDIO) await start.waitForFunction(() => performance.now() >= 3100);
   await start.locator('#start-run').tap();
   try {
     await finish.locator('#result-time').waitFor({ timeout: 38_000 + Number(STVOR_DELAY_FINISH ?? 0) });

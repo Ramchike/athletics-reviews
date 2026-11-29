@@ -187,8 +187,11 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
 
   function onRunMessage(room, role, socket, message) {
     if (message.type === 'prepare' && role === 'start') {
+      if (message.mode !== 'random') {
+        return send(socket, { type: 'error', text: 'Доступен старт по командам. Обнови страницу.' });
+      }
       if (room.run || !open(room.finish?.socket) || !room.finish.ready
-        || ![60, 100].includes(message.distance) || message.mode !== 'random') {
+        || ![60, 100].includes(message.distance)) {
         log('prepare_rejected', room, role, room.run?.id, {
           active: Boolean(room.run), finishConnected: Boolean(open(room.finish?.socket)), ready: Boolean(room.finish?.ready),
         });
