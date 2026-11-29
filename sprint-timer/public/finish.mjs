@@ -196,6 +196,8 @@ export async function watchFinish(video, handlers) {
         diagnostic('line_crossing', { camera, frameMs: t - previous.t, line: config.line, slope: config.slope,
           direction: config.direction, beforeX: previous.x, afterX: after.x, t: crossed ?? undefined, modelMs,
           beforeY: previous.y, afterY: after.y,
+          interpolationWaitMs: crossed === null ? undefined : t - crossed,
+          callbackDelayMs: now - t, frameWorkMs: performance.now() - now,
           check: Boolean(config.traceId), traceId: config.traceId, over85: t - previous.t > 85 }, config.runId);
       }
       if (crossed !== null) {

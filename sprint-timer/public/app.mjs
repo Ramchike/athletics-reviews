@@ -2,7 +2,7 @@ import { suggestFinishLine } from './line.mjs';
 import { browserDiagnostics } from './diagnostics.mjs';
 import { clockSample, estimateClock, stableClock } from './timing.mjs';
 import { listDiagnosticClips, loadReplay, recordAttempt, storeReplay } from './capture.mjs';
-import { loadStartClips, openAudio, scheduleStart, setDelayMs, stopSounds } from './start-audio.mjs';
+import { audioClock, loadStartClips, openAudio, scheduleStart, setDelayMs, stopSounds } from './start-audio.mjs';
 
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
@@ -64,6 +64,7 @@ const tones = [];
 const previewSounds = [];
 let previewTimer;
 let reportTimer;
+let stopAudioWatch;
 let frame;
 let wake;
 let diagnosticId;
@@ -261,6 +262,8 @@ function resetRun() {
   microphone?.stop();
   microphone = null;
   clearTimeout(reportTimer);
+  stopAudioWatch?.();
+  stopAudioWatch = undefined;
   cancelAnimationFrame(frame);
   stopSounds(tones);
   run = pending = null;
@@ -543,11 +546,12 @@ function tick() {
 
 function report(fields) {
   if (!run || pending) return;
+  const localDelayMs = performance.now() - fields.t;
   pending = { type: 'event', id: run.id, ...fields, t: fields.t + run.clock.offset,
     syncMs: run.clock.uncertainty, rttMs: run.clock.rtt };
   const sent = send(pending);
   const { t, camera, audio, frameMs, syncMs, rttMs } = pending;
-  diagnostic('event_send', { t, camera, audio, frameMs, syncMs, rttMs, sent });
+  diagnostic('event_send', { t, camera, audio, frameMs, syncMs, rttMs, sent, localDelayMs });
 }
 
 function releaseFromPad(event) {
@@ -605,25 +609,22 @@ async function openMicrophone() {
 
 function playStart() {
   const { clock, cue, go, mode, id } = run;
-  const output = audio?.getOutputTimestamp?.();
   if (!audio) {
     send({ type: 'cancel', id, reason: 'audio' });
     return;
   }
-  const hasOutput = output?.performanceTime > 0;
-  const localOrigin = performance.now() - audio.currentTime * 1000;
-  const toAudio = local => hasOutput
-    ? output.contextTime + (local - output.performanceTime) / 1000
-    : (local - localOrigin) / 1000;
-  const first = toAudio(cue - clock.offset);
-  const marginMs = (first - audio.currentTime) * 1000;
-  diagnostic('audio_schedule', { audio: hasOutput ? 'output' : 'estimated', marginMs, leadMs: go - cue,
+  const now = performance.now();
+  const mapping = audioClock(audio, now);
+  const first = mapping.toAudio(cue - clock.offset);
+  const marginMs = (first - mapping.currentTime) * 1000;
+  diagnostic('audio_schedule', { audio: mapping.observed ? 'output' : 'estimated', marginMs, leadMs: go - cue,
+    expectedMarginMs: cue - clock.offset - now, stampAgeMs: mapping.ageMs,
     reason: audio.state !== 'running' ? 'not_running' : marginMs < 40 ? 'late' : undefined });
   if (audio.state !== 'running' || first < audio.currentTime + 0.04) {
     send({ type: 'cancel', id, reason: audio.state === 'running' ? 'late' : 'audio' });
     return;
   }
-  const goAudio = toAudio(go - clock.offset);
+  const goAudio = mapping.toAudio(go - clock.offset);
   try {
     scheduleStart(audio, mode, first, goAudio, startClips, tones);
   } catch {
@@ -632,17 +633,29 @@ function playStart() {
     send({ type: 'cancel', id, reason: 'audio' });
     return;
   }
+  const interrupted = () => {
+    if (run?.id !== id || audio.state === 'running') return;
+    clearTimeout(reportTimer);
+    stopSounds(tones);
+    stopAudioWatch?.();
+    stopAudioWatch = undefined;
+    diagnostic('audio_schedule', { reason: 'interrupted' });
+    send({ type: 'cancel', id, reason: 'audio' });
+  };
+  audio.addEventListener('statechange', interrupted);
+  stopAudioWatch = () => audio.removeEventListener('statechange', interrupted);
   reportTimer = setTimeout(() => {
     if (run?.id !== id) return;
-    if (audio.state !== 'running') {
+    stopAudioWatch?.();
+    stopAudioWatch = undefined;
+    if (audio.state !== 'running' || audio.currentTime < goAudio) {
       diagnostic('audio_schedule', { reason: 'interrupted' });
       send({ type: 'cancel', id, reason: 'audio' });
       return;
     }
-    const stamp = audio.getOutputTimestamp?.();
-    const observed = stamp?.performanceTime > 0;
-    report({ t: observed ? stamp.performanceTime + (goAudio - stamp.contextTime) * 1000
-      : go - clock.offset, audio: observed ? 'output' : 'estimated' });
+    const actual = audioClock(audio, performance.now());
+    report({ t: (actual.observed ? actual : mapping).toLocal(goAudio),
+      audio: actual.observed ? 'output' : 'estimated' });
   }, Math.max(0, go - clock.offset - performance.now() + 420));
 }
 

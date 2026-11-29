@@ -1,5 +1,21 @@
 export const setDelayMs = 3000;
 
+export function audioClock(audio, now) {
+  const currentTime = audio.currentTime;
+  const stamp = audio.getOutputTimestamp?.();
+  const ageMs = stamp?.performanceTime > 0 ? now - stamp.performanceTime : undefined;
+  const contextAgeMs = (currentTime - stamp?.contextTime) * 1000;
+  const observed = Number.isFinite(ageMs) && ageMs >= -30 && ageMs <= 300
+    && contextAgeMs >= -30 && contextAgeMs <= 300
+    && Math.abs(contextAgeMs - ageMs) <= 300;
+  const origin = observed ? stamp.performanceTime - stamp.contextTime * 1000 : now - currentTime * 1000;
+  return {
+    observed, ageMs, currentTime,
+    toAudio: time => (time - origin) / 1000,
+    toLocal: time => origin + time * 1000,
+  };
+}
+
 let context;
 let clips;
 
