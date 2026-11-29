@@ -267,6 +267,8 @@ try {
 
   await tap(start, 'again');
   await tap(finish, 'again');
+  // Opening the finish replay releases readiness until the camera is confirmed again.
+  await tap(finish, 'ready');
   await tap(start, 'start-run');
   await finish.waitForFunction(() => !document.querySelector('#running').hidden);
   await finish.waitForTimeout(800);

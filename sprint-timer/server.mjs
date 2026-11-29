@@ -172,6 +172,7 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
     }
     room.result = { type: 'result', id: run.id, distance: run.distance, athlete: run.athlete,
       mode: run.mode, series: run.series, duration, syncMs: run.startEvent.syncMs + run.finishEvent.syncMs,
+      startSyncMs: run.startEvent.syncMs, finishSyncMs: run.finishEvent.syncMs,
       startRttMs: run.startEvent.rttMs, finishRttMs: run.finishEvent.rttMs,
       finishAt: run.finishEvent.t, finishToServerMs: run.finishEvent.receivedAt - run.finishEvent.t,
       startFrameMs: run.startEvent.frameMs, startCamera: run.startEvent.camera,
@@ -181,6 +182,7 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
     const { syncMs, startRttMs, finishRttMs, finishToServerMs, startFrameMs, startCamera, frameMs, audio, camera } = room.result;
     log('run_result', room, undefined, run.id, {
       duration, syncMs, startRttMs, finishRttMs, finishToServerMs, startFrameMs, startCamera, frameMs, audio, camera,
+      startSyncMs: room.result.startSyncMs, finishSyncMs: room.result.finishSyncMs,
       startConnected: open(room.start.socket), finishConnected: open(room.finish.socket),
     });
   }

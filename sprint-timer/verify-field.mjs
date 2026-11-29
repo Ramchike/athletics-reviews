@@ -125,6 +125,11 @@ try {
   const result = messages.find(message => message.type === 'result');
   const audio = messages.find(message => message.event === 'audio_schedule' && message.data?.marginMs > 0)?.data;
   assert.ok(result && audio);
+  assert.ok(Number.isFinite(result.startSyncMs) && Number.isFinite(result.finishSyncMs));
+  assert.equal(result.syncMs, result.startSyncMs + result.finishSyncMs);
+  for (const page of [start, finish]) {
+    assert.match(await page.locator('#result-sync').textContent(), /старт ±\d+, финиш ±\d+ мс/);
+  }
   if (STVOR_SYNTHETIC_EVENT) assert.ok(Math.abs(result.duration - 1200) < 50);
   if (STVOR_STALE_AUDIO) {
     assert.equal(audio.audio, 'estimated');
@@ -135,6 +140,7 @@ try {
     .map(({ role, event, data }) => ({ role, event, ...data, offsetMs: undefined }));
   console.log(JSON.stringify({ profile: STVOR_PROFILE, syntheticEvent: Boolean(STVOR_SYNTHETIC_EVENT), shown, audio, network,
     duration: result.duration, finishToServerMs: result.finishToServerMs, frameMs: result.frameMs,
+    startSyncMs: result.startSyncMs, finishSyncMs: result.finishSyncMs,
     resultLogged: Boolean(STVOR_URL || entries.some(entry => entry.event === 'run_result')) }, null, 2));
 } finally {
   for (const timer of scheduled) clearTimeout(timer);

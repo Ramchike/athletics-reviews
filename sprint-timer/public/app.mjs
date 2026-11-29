@@ -1,6 +1,6 @@
 import { suggestFinishLine } from './line.mjs';
 import { browserDiagnostics } from './diagnostics.mjs';
-import { clockSample, estimateClock, stableClock } from './timing.mjs';
+import { clockDriftPerMs, clockSample, estimateClock, stableClock } from './timing.mjs';
 import { listDiagnosticClips, loadReplay, recordAttempt, storeReplay } from './capture.mjs';
 import { audioClock, loadStartClips, openAudio, scheduleStart, setDelayMs, stopSounds } from './start-audio.mjs';
 
@@ -204,7 +204,8 @@ function syncNow() {
 
 function sync() {
   const current = performance.now();
-  return estimateClock(samples.filter(sample => current - sample.at < 18_000), current);
+  const estimate = estimateClock(samples.filter(sample => current - sample.at < 18_000), current);
+  return estimate && { ...estimate, at: current };
 }
 
 function connect() {
@@ -547,10 +548,11 @@ function tick() {
 function report(fields) {
   if (!run || pending) return;
   const localDelayMs = performance.now() - fields.t;
+  const syncMs = run.clock.uncertainty + Math.abs(fields.t - run.clock.at) * clockDriftPerMs;
   pending = { type: 'event', id: run.id, ...fields, t: fields.t + run.clock.offset,
-    syncMs: run.clock.uncertainty, rttMs: run.clock.rtt };
+    syncMs, rttMs: run.clock.rtt };
   const sent = send(pending);
-  const { t, camera, audio, frameMs, syncMs, rttMs } = pending;
+  const { t, camera, audio, frameMs, rttMs } = pending;
   diagnostic('event_send', { t, camera, audio, frameMs, syncMs, rttMs, sent, localDelayMs });
 }
 
@@ -1011,8 +1013,11 @@ function render() {
     result.series && `${result.series.index + 1}/${result.series.total}`].filter(Boolean).join(' · '));
   show('speak-result', Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance));
   text('result-time', `${format(result.duration)} с`);
+  const byPhone = Number.isFinite(result.startSyncMs) && Number.isFinite(result.finishSyncMs)
+    ? ` · старт ±${Math.ceil(result.startSyncMs)}, финиш ±${Math.ceil(result.finishSyncMs)} мс` : '';
+  text('result-sync', Number.isFinite(result.syncMs)
+    ? `Сверка часов по сети ±${Math.ceil(result.syncMs)} мс${byPhone}` : '');
   const kind = result.audio === 'sound' ? 'Оценка · микрофон требует калибровки'
-    : result.syncMs > 20 ? `Оценка · погрешность синхронизации до ${Math.ceil(result.syncMs)} мс`
     : result.camera === 'presentation' || result.startCamera === 'presentation' || result.audio === 'estimated'
     ? 'Оценка · браузер подставил запасную метку' : 'Тренировочный замер · нужна калибровка телефонов';
   text('result-quality', kind);
@@ -1237,7 +1242,7 @@ $('athletes-tab').onclick = () => navigate('athletes');
 $('export').onclick = () => {
   const columns = ['date', 'athlete', 'distance', 'duration', 'mode', 'syncMs', 'frameMs', 'audio', 'camera',
     'startCamera', 'startFrameMs', 'seriesId', 'seriesAttempt', 'seriesTotal',
-    'id', 'role', 'startRttMs', 'finishRttMs', 'finishToServerMs', 'resultArrivalMs'];
+    'id', 'role', 'startRttMs', 'finishRttMs', 'finishToServerMs', 'resultArrivalMs', 'startSyncMs', 'finishSyncMs'];
   const cell = value => {
     const raw = String(value ?? '');
     const safe = /^[\s]*[=+@-]/.test(raw) ? "'" + raw : raw;

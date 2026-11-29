@@ -1,5 +1,7 @@
 import { projectX } from './line.mjs';
 
+export const clockDriftPerMs = 0.0002;
+
 export function clockSample(t0, t1, t2, t3) {
   return { offset: ((t1 - t0) + (t2 - t3)) / 2, rtt: (t3 - t0) - (t2 - t1) };
 }
@@ -11,7 +13,7 @@ export function estimateClock(samples, now) {
   let best;
   for (const sample of samples) {
     // Allow for timer rounding and a small amount of drift since the probe.
-    const radius = sample.rtt / 2 + 2 + Math.max(0, now - sample.at) * 0.0002;
+    const radius = sample.rtt / 2 + 2 + Math.max(0, now - sample.at) * clockDriftPerMs;
     lower = Math.max(lower, sample.offset - radius);
     upper = Math.min(upper, sample.offset + radius);
     if (!best || sample.rtt < best.rtt) best = { ...sample, uncertainty: radius };

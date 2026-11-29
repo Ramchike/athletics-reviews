@@ -74,6 +74,8 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   assert.equal(first.duration, finishOffset);
   assert.deepEqual(first.series, series);
   assert.equal(first.syncMs, 6);
+  assert.equal(first.startSyncMs, 2);
+  assert.equal(first.finishSyncMs, 4);
   assert.equal(first.startRttMs, 15);
   assert.equal(first.finishRttMs, 8);
   assert.equal(first.finishAt, run.go + finishOffset);
