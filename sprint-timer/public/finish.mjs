@@ -175,8 +175,13 @@ export async function watchFinish(video, handlers) {
           Number(Boolean(pose)) + (t < config.go ? 2 : 0),
         ]);
       }
-      latest = { ...latest, camera, modelMs, point };
+      latest = { ...latest, camera, modelMs, point, pose: Boolean(pose) };
       handlers.position?.(point);
+      if (handlers.pose && (!config.runId || config.traceId)) {
+        handlers.pose(pose, width, height, crop && {
+          offset: crop.left / video.videoWidth, scale: crop.width / video.videoWidth,
+        });
+      }
       framesSinceMetrics += 1;
       if (now - lastMetricsAt >= 450) {
         latest.fps = Math.round(framesSinceMetrics * 1000 / (now - lastMetricsAt)) || null;

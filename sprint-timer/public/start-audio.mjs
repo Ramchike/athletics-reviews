@@ -19,10 +19,10 @@ export function audioClock(audio, now) {
 let context;
 let clips;
 
-export async function openAudio({ playback = true } = {}) {
+export async function openAudio() {
   if (navigator.audioSession) {
     // On iOS, the default Web Audio category follows the Ring/Silent switch.
-    navigator.audioSession.type = playback ? 'playback' : 'auto';
+    navigator.audioSession.type = 'playback';
   }
   const Audio = window.AudioContext || window.webkitAudioContext;
   context ??= new Audio({ latencyHint: 'interactive' });
@@ -56,7 +56,7 @@ export function loadStartClips(audio) {
   return clips;
 }
 
-export function scheduleStart(audio, mode, first, go, buffers, nodes) {
+export function scheduleStart(audio, first, go, buffers, nodes) {
   function clip(buffer, at) {
     const source = audio.createBufferSource();
     source.buffer = buffer;
@@ -66,29 +66,10 @@ export function scheduleStart(audio, mode, first, go, buffers, nodes) {
     source.start(at);
   }
 
-  function tone(at, hz, length) {
-    const oscillator = audio.createOscillator();
-    const gain = audio.createGain();
-    oscillator.frequency.value = hz;
-    gain.gain.setValueAtTime(0, at);
-    gain.gain.linearRampToValueAtTime(0.7, at + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.001, at + length);
-    oscillator.connect(gain).connect(audio.destination);
-    oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
-    nodes.push(oscillator);
-    oscillator.start(at);
-    oscillator.stop(at + length);
-  }
-
-  if (mode === 'random') {
-    const [marks, set, shot] = buffers;
-    clip(marks, first);
-    clip(set, first + setDelayMs / 1000);
-    clip(shot, go);
-  } else {
-    for (let step = 0; step < 3; step++) tone(first + step, 540, 0.11);
-    tone(go, 970, 0.26);
-  }
+  const [marks, set, shot] = buffers;
+  clip(marks, first);
+  clip(set, first + setDelayMs / 1000);
+  clip(shot, go);
 }
 
 export function stopSounds(nodes) {

@@ -132,6 +132,7 @@ fieldset { margin: 0; padding: 0; border: 0; }
 .connection.good::before { background: #4a633f; }
 .viewfinder { position: relative; overflow: hidden; border-radius: 11px; background: #20231d; line-height: 0; }
 video { display: block; width: 100%; height: auto; }
+#pose-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .finish-line { position: absolute; inset: 0; background: #e5fa78; pointer-events: none; clip-path: polygon(50% 0, calc(50% + 2px) 0, calc(50% + 2px) 100%, 50% 100%); }
 #torso-point { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #fa8d69; outline: 1px solid #141612; transform: translate(-50%,-50%); pointer-events: none; }
 input[type=range] { width: 100%; accent-color: var(--accent); }
@@ -144,7 +145,66 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .notice { margin-top: 12px; border: 1px solid #e5b9ac; border-radius: 11px; color: #712d18; background: #fff2e9; padding: 11px; font-size: .875rem; }
 #history { margin-top: 26px; }
 #attempts, .grouped-list { margin: 0; padding: 0; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
-#touch-pad { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; min-height: 100px; justify-content: center; }
+[data-page=camera] {
+  max-width: none;
+  padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: #1c211b;
+  color: #fff;
+}
+[data-page=camera] #room { min-height: calc(100dvh - max(10px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom))); display: flex; flex-direction: column; align-items: center; }
+[data-page=camera] .room-heading,
+[data-page=camera] #room-status,
+[data-page=camera] .camera-guidance,
+[data-page=camera] .camera-actions,
+[data-page=camera] #camera-button,
+[data-page=camera] #running { position: relative; z-index: 1; }
+[data-page=camera] #finish-controls { display: contents; }
+[data-page=camera] #camera-settings { display: contents; }
+[data-page=camera] .room-heading { width: min(100%, 540px); text-shadow: 0 1px 6px #000; }
+[data-page=camera] .camera-stage {
+  position: fixed; inset: 0;
+  display: grid; place-items: center;
+  background: #1c211b;
+}
+[data-page=camera] .viewfinder {
+  --video-ratio: 0.75;
+  width: min(100vw, calc(100dvh * var(--video-ratio)));
+  border-radius: 0;
+  touch-action: none;
+}
+[data-page=camera] #room-status {
+  order: 1; align-self: center;
+  margin: 7px 0; padding: 5px 10px;
+  background: #151a14e8; border-radius: 999px; color: #e9eee5;
+}
+.camera-guidance {
+  order: 2; padding: 6px 10px; max-width: min(100%, 540px);
+  border-radius: 11px; background: #151a14ed; text-align: center;
+}
+.camera-actions {
+  order: 3; width: min(100%, 540px); margin-top: auto;
+  padding: 12px; border-radius: var(--radius); background: #151a14ed;
+  display: grid; gap: 8px; overflow: auto; max-height: 69dvh;
+}
+[data-page=camera] #camera-button { order: 3; margin: auto 0; }
+[data-page=camera] :is(.detail, #camera-instructions) { color: #e4eae0; font-size: .83rem; }
+.camera-actions .camera-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.camera-buttons button { width: auto; justify-content: center; flex: 1 1 0; padding-inline: 6px; }
+.camera-buttons .primary { background: #e5fa78; color: #1b2115; }
+[data-page=camera] .quiet { background: #e8ebe3; color: #1b2115; }
+#line-options { font-size: .875rem; }
+#line-options[open] { display: grid; gap: 3px; }
+#line-options summary { cursor: pointer; padding: 8px 0; }
+#line-options input[type=range] { min-height: 32px; padding: 0; accent-color: #e5fa78; }
+#line-options :is(select, button) { width: 100%; }
+[data-page=camera] #running { order: 3; width: min(100%, 540px); margin: 0; }
+[data-page=camera] #notice {
+  position: fixed; z-index: 2;
+  top: calc(max(10px, env(safe-area-inset-top)) + 80px);
+  left: 50%; transform: translateX(-50%);
+  width: min(calc(100% - 24px), 540px);
+}
 #series-settings { border-top: 1px solid var(--line); padding-top: 11px; }
 #series-settings summary { cursor: pointer; font-size: .9rem; }
 .series-fields { display: grid; gap: 8px; margin-top: 12px; }

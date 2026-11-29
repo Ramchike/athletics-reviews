@@ -148,6 +148,7 @@ try {
   assert.equal(await field.inputValue(), code);
   await field.press('Enter');
   await manual.getByRole('heading', { name: 'На финише' }).waitFor();
+  await tap(manual, 'finish-back');
   await tap(manual, 'leave');
   await manual.close();
   await start.getByText('Ждём второй телефон').waitFor();
@@ -187,8 +188,17 @@ try {
   await finish.getByRole('heading', { name: 'На финише' }).waitFor();
   assert.equal(await finish.locator('#scan-video').evaluate(el => el.srcObject === null), true);
   assert.equal(await finish.locator('#room-code').textContent(), code);
-  await tap(finish, 'camera-button');
+  assert.match(finish.url(), /#\/camera$/);
+  assert.equal(await finish.locator('#mast').isVisible(), false);
+  await finish.setViewportSize({ width: 320, height: 460 });
   await finish.waitForFunction(() => !document.querySelector('#ready').disabled, undefined, { timeout: 35_000 });
+  assert.ok(await ensureFits(finish));
+  assert.ok(await finish.locator('#ready').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await shot(finish, '09a-camera-320');
+  await finish.setViewportSize({ width: 844, height: 390 });
+  assert.ok(await ensureFits(finish));
+  await shot(finish, '09b-camera-landscape');
+  await finish.setViewportSize({ width: 390, height: 844 });
   await tap(finish, 'check-finish');
   await finish.getByText(/Проверка ждёт проход слева направо/).waitFor();
   // The looping camera fixture passes the line right to left.
@@ -209,9 +219,13 @@ try {
   assert.equal(await finish.locator('#check-finish').textContent(), 'Отменить проверку');
   console.log('PASS · reverse crossing ignored');
   await tap(finish, 'check-finish');
+  await finish.locator('#line-options summary').tap();
   await finish.locator('#direction').selectOption('-1');
+  await finish.locator('#line-options summary').tap();
   await tap(finish, 'check-finish');
   await finish.getByText(/Проход пойман/).waitFor({ timeout: 22_000 });
+  await tap(finish, 'finish-back');
+  assert.equal(await finish.locator('#finish-open').evaluate(el => document.activeElement === el), true);
   await finish.locator('#diagnostic-clips summary').tap();
   await finish.waitForFunction(() => document.querySelectorAll('#diagnostic-clip-list li').length === 2);
   const downloadPending = finish.waitForEvent('download', { timeout: 10_000 });
@@ -221,10 +235,10 @@ try {
   assert.equal(await download.failure(), null);
   console.log('PASS · check crossing accepted and recording downloaded');
   await finish.locator('#diagnostic-clips summary').tap();
+  await tap(finish, 'finish-open');
   await tap(finish, 'ready');
   await start.locator('#athlete').selectOption('Рамир');
   await start.locator('#start-form').getByText('100 м', { exact: true }).tap();
-  await start.locator('#mode').selectOption('random');
   await tap(start, 'check-sound');
   await start.waitForFunction(() => window.testStartSounds.length === 3);
   assert.equal(await start.locator('#running').isVisible(), false);
@@ -273,6 +287,7 @@ try {
   await finish.waitForFunction(() => !document.querySelector('#running').hidden);
   await finish.waitForTimeout(800);
   await tap(finish, 'cancel');
+  await tap(finish, 'finish-back');
   await finish.locator('#diagnostic-clips summary').tap();
   await finish.getByRole('button', { name: /Прерванная попытка/ }).waitFor();
   console.log('PASS · cancelled attempt recording retained');

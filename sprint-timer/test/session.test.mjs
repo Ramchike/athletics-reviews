@@ -41,13 +41,14 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   assert.match((await finish.get('error')).text, /Сверь код/);
   finish.send({ type: 'join', code });
   const session = await finish.get('session');
-  start.send({ type: 'prepare', distance: 60, mode: 'countdown' });
+  start.send({ type: 'prepare', distance: 60, mode: 'random' });
   await start.get('error');
   finish.send({ type: 'ready', ready: true });
   await start.get('status', value => value.ready);
   const series = { id: '14a6b5ed-1221-4ee1-a560-34bb2ec6bf85', index: 0, total: 4 };
-  start.send({ type: 'prepare', distance: 60, mode: 'countdown', athlete: 'Рамир', series });
+  start.send({ type: 'prepare', distance: 60, mode: 'random', athlete: 'Рамир', series });
   const { run } = await finish.get('prepare');
+  await start.get('prepare', message => message.run.id === run.id);
   finish.send({ type: 'armed', id: run.id });
   await start.get('armed');
   await finish.close();
@@ -94,26 +95,13 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
 
   resumed.send({ type: 'ready', ready: true });
   await start.get('status', value => value.ready);
-  start.send({ type: 'prepare', distance: 100, mode: 'touch' });
-  const { run: touch } = await resumed.get('prepare');
-  assert.equal(touch.go, null);
-  resumed.send({ type: 'armed', id: touch.id });
-  await start.get('armed', value => value.id === touch.id);
-  resumed.send({ type: 'event', id: touch.id, t: performance.now(), syncMs: 1, frameMs: 17, camera: 'capture' });
-  await delay(20);
-  const releasedAt = performance.now();
-  start.send({ type: 'event', id: touch.id, t: releasedAt, syncMs: 1, audio: 'touch' });
-  const started = await resumed.get('started');
-  assert.equal(started.t, releasedAt);
-  await delay(50);
-  resumed.send({ type: 'event', id: touch.id, t: releasedAt + 40, syncMs: 1, frameMs: 17, camera: 'capture' });
-  const second = await start.get('result');
-  assert.equal(second.duration, 40);
-  assert.equal(second.mode, 'touch');
-  assert.deepEqual(second, await resumed.get('result'));
+  for (const mode of ['countdown', 'touch', 'sound', 'flying']) {
+    start.send({ type: 'prepare', distance: 100, mode });
+    await start.get('error');
+  }
 
   start.send({ type: 'prepare', distance: 60, mode: 'random' });
-  const { run: voice } = await start.get('prepare', message => message.run.mode === 'random');
+  const { run: voice } = await start.get('prepare', message => message.run.id !== run.id);
   await resumed.get('prepare', message => message.run.id === voice.id);
   assert.ok(voice.go - voice.cue >= 4300 && voice.go - voice.cue < 5400);
   resumed.send({ type: 'cancel', id: voice.id, reason: 'clock' });
@@ -122,19 +110,4 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   assert.deepEqual(cancelled, await resumed.get('cancelled'));
   assert.equal(entries.find(entry => entry.event === 'run_cancelled' && entry.runId === voice.id).data.reason, 'clock');
 
-  start.send({ type: 'prepare', distance: 60, mode: 'flying' });
-  const { run: flying } = await resumed.get('prepare');
-  resumed.send({ type: 'armed', id: flying.id });
-  await start.get('armed', value => value.id === flying.id);
-  await delay(flying.cue - performance.now() + 100);
-  const frameEvent = { type: 'event', id: flying.id, syncMs: 1, frameMs: 17, camera: 'capture' };
-  resumed.send({ ...frameEvent, t: flying.cue + 90 });
-  await delay(25);
-  start.send({ ...frameEvent, t: flying.cue + 10 });
-  const third = await start.get('result');
-  assert.equal(third.mode, 'flying');
-  assert.equal(third.duration, 80);
-  assert.equal(third.startCamera, 'capture');
-  assert.equal(third.startFrameMs, 17);
-  assert.deepEqual(third, await resumed.get('result'));
 });

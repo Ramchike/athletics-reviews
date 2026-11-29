@@ -30,30 +30,45 @@
     </section>
 
     <section id="room" hidden>
-      <div class="title-row">
+      <div class="title-row room-heading">
         <h1 id="room-title" tabindex="-1"></h1>
         <button class="quiet" id="leave">Выйти</button>
+        <button class="quiet" id="finish-back" type="button" hidden>‹ Назад</button>
       </div>
+      <button id="finish-open" type="button" class="primary" hidden>Открыть камеру <span>↗</span></button>
       <div id="finish-controls" hidden class="panel">
-        <p id="camera-instructions">Поставь телефон сбоку на высоте груди. Совмести метку с ближним краем финишной черты.</p>
         <button id="camera-button" class="primary">Включить камеру <span>↗</span></button>
         <div id="camera-settings" hidden>
-          <div class="viewfinder">
-            <video id="camera" autoplay playsinline muted></video>
-            <div class="finish-line" id="finish-line" aria-hidden="true"></div>
-            <div id="torso-point" aria-hidden="true" hidden></div>
+          <div class="camera-stage" id="camera-stage">
+            <div class="viewfinder" id="viewfinder">
+              <video id="camera" autoplay playsinline muted></video>
+              <canvas id="pose-overlay" aria-hidden="true"></canvas>
+              <div class="finish-line" id="finish-line" aria-hidden="true"></div>
+              <div id="torso-point" aria-hidden="true" hidden></div>
+            </div>
           </div>
-          <label for="line">Положение линии в кадре</label>
-          <input id="line" type="range" min="25" max="75" step="0.1" value="50">
-          <label for="line-slope">Наклон линии</label>
-          <input id="line-slope" type="range" min="-32" max="32" step="0.1" value="0">
-          <button id="suggest-line" type="button" class="quiet">Предложить линию</button>
-          <label for="direction">Направление бега в кадре</label>
-          <select id="direction"><option value="1">Слева направо →</option><option value="-1">Справа налево ←</option></select>
-          <p id="camera-metrics" class="detail"></p>
-          <button id="ready" class="primary" disabled>Финиш готов <span>↗</span></button>
-          <button id="check-finish" class="quiet" disabled>Проверить проход</button>
-          <p id="check-instructions" class="detail" role="status" hidden></p>
+          <div class="camera-guidance" id="camera-guidance">
+            <p id="camera-instructions">Сбоку, на высоте груди. Бегун целиком в кадре.</p>
+            <p id="camera-metrics" class="detail"></p>
+          </div>
+          <div class="camera-actions" id="camera-actions">
+            <details id="line-options">
+              <summary id="camera-direction">Линия и направление →</summary>
+              <p class="detail">Перетащи метку на ближний край черты.</p>
+              <label for="line">Положение линии</label>
+              <input id="line" type="range" min="25" max="75" step="0.1" value="50">
+              <label for="line-slope">Наклон линии</label>
+              <input id="line-slope" type="range" min="-32" max="32" step="0.1" value="0">
+              <label for="direction">Направление бега в кадре</label>
+              <select id="direction"><option value="1">Слева направо →</option><option value="-1">Справа налево ←</option></select>
+              <button id="suggest-line" type="button" class="quiet">Найти линию по контрасту</button>
+            </details>
+            <div class="camera-buttons">
+              <button id="check-finish" class="quiet" disabled>Проверить проход</button>
+              <button id="ready" class="primary" disabled>Финиш готов <span>↗</span></button>
+            </div>
+            <p id="check-instructions" class="detail" role="status" hidden></p>
+          </div>
         </div>
       </div>
       <p id="room-status" class="connection" aria-live="polite"></p>
@@ -72,8 +87,6 @@
               <label><input type="radio" name="distance" value="100"><span>100 м</span></label>
             </div>
           </fieldset>
-          <label for="mode">Режим старта</label>
-          <select id="mode" name="mode"><option value="countdown">3 · 2 · 1 · Марш</option><option value="random">На старт · Внимание · Выстрел</option><option value="touch">Отпустить палец</option><option value="sound">Внешний звук</option><option value="flying">С ходу · две камеры</option></select>
           <button id="check-sound" type="button" class="quiet">Проверить звук</button>
           <label for="lead" id="lead-label">Пауза до первого сигнала</label>
           <select id="lead" name="lead"><option value="5">5 секунд</option><option value="10">10 секунд</option><option value="20">20 секунд</option></select>
@@ -109,7 +122,6 @@
       <div id="running" class="panel run" hidden>
         <p id="run-phase" class="eyebrow" aria-live="polite"></p>
         <p id="clock" aria-hidden="true">—</p>
-        <button id="touch-pad" class="primary" hidden>Удерживай здесь до старта</button>
         <button id="cancel" class="quiet">Отменить попытку</button>
       </div>
 

@@ -53,10 +53,10 @@ try {
   });
   await finish.goto(`${base}/#finish=${code}`);
   await finish.locator('#join-form .primary').tap();
-  await finish.locator('#camera-button').tap();
   await finish.waitForFunction(() => !document.querySelector('#ready').disabled);
   assert.ok(await finish.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const direction = STVOR_NEGATIVE ? '1' : '-1';
+  await finish.locator('#line-options summary').tap();
   await finish.locator('#direction').selectOption(direction);
   await finish.locator('#check-finish').tap();
   if (STVOR_NEGATIVE) {
@@ -70,7 +70,7 @@ try {
     await finish.getByText(/Проход пойман/).waitFor({ timeout: 23_000 });
     await finish.locator('#ready').tap();
     await get('status', message => message.ready);
-    send({ type: 'prepare', distance: 60, mode: 'countdown', lead: 5 });
+    send({ type: 'prepare', distance: 60, mode: 'random', lead: 5 });
     const { run } = await get('prepare');
     await get('armed', message => message.id === run.id);
     send({ type: 'event', id: run.id, t: run.go, syncMs: 5, rttMs: 10, audio: 'output' });

@@ -100,10 +100,9 @@ try {
   const code = await start.locator('#room-code').textContent();
   await finish.goto(`${base}/#finish=${code}`);
   await finish.locator('#join-form .primary').tap();
-  await finish.locator('#camera-button').tap();
+  await finish.locator('#line-options summary').tap();
   await finish.locator('#direction').selectOption('-1');
   await finish.locator('#ready').tap();
-  await start.locator('#mode').selectOption('random');
   await start.locator('#start-run').tap();
   try {
     await finish.locator('#result-time').waitFor({ timeout: 38_000 + Number(STVOR_DELAY_FINISH ?? 0) });

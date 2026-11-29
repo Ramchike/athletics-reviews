@@ -22,7 +22,6 @@ const files = new Map([
   ['/app.mjs', ['public/app.mjs', 'text/javascript']],
   ['/capture.mjs', ['public/capture.mjs', 'text/javascript']],
   ...['start', 'connect', 'finish'].map(name => [`/photos/${name}.webp`, [`public/photos/${name}.webp`, 'image/webp']]),
-  ['/sound-trigger.mjs', ['public/sound-trigger.mjs', 'text/javascript']],
   ['/start-audio.mjs', ['public/start-audio.mjs', 'text/javascript']],
   ...['marks', 'set', 'shot'].map(name => [`/audio/${name}.wav`, [`public/audio/${name}.wav`, 'audio/wav']]),
   ['/finish.mjs', ['public/finish.mjs', 'text/javascript']],
@@ -175,13 +174,12 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
       startSyncMs: run.startEvent.syncMs, finishSyncMs: run.finishEvent.syncMs,
       startRttMs: run.startEvent.rttMs, finishRttMs: run.finishEvent.rttMs,
       finishAt: run.finishEvent.t, finishToServerMs: run.finishEvent.receivedAt - run.finishEvent.t,
-      startFrameMs: run.startEvent.frameMs, startCamera: run.startEvent.camera,
       frameMs: run.finishEvent.frameMs, audio: run.startEvent.audio, camera: run.finishEvent.camera,
       date: new Date().toISOString() };
     broadcast(room, room.result);
-    const { syncMs, startRttMs, finishRttMs, finishToServerMs, startFrameMs, startCamera, frameMs, audio, camera } = room.result;
+    const { syncMs, startRttMs, finishRttMs, finishToServerMs, frameMs, audio, camera } = room.result;
     log('run_result', room, undefined, run.id, {
-      duration, syncMs, startRttMs, finishRttMs, finishToServerMs, startFrameMs, startCamera, frameMs, audio, camera,
+      duration, syncMs, startRttMs, finishRttMs, finishToServerMs, frameMs, audio, camera,
       startSyncMs: room.result.startSyncMs, finishSyncMs: room.result.finishSyncMs,
       startConnected: open(room.start.socket), finishConnected: open(room.finish.socket),
     });
@@ -190,15 +188,14 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
   function onRunMessage(room, role, socket, message) {
     if (message.type === 'prepare' && role === 'start') {
       if (room.run || !open(room.finish?.socket) || !room.finish.ready
-        || ![60, 100].includes(message.distance) || !['countdown', 'random', 'touch', 'sound', 'flying'].includes(message.mode)) {
+        || ![60, 100].includes(message.distance) || message.mode !== 'random') {
         log('prepare_rejected', room, role, room.run?.id, {
           active: Boolean(room.run), finishConnected: Boolean(open(room.finish?.socket)), ready: Boolean(room.finish?.ready),
         });
         return send(socket, { type: 'error', text: 'Финиш ещё не готов или попытка уже идёт.' });
       }
       const cue = now() + ([5, 10, 20].includes(message.lead) ? message.lead * 1000 : 1800);
-      const go = ['touch', 'sound', 'flying'].includes(message.mode) ? null
-        : cue + (message.mode === 'countdown' ? 3000 : setDelayMs + 1300 + Math.random() * 1100);
+      const go = cue + setDelayMs + 1300 + Math.random() * 1100;
       room.run = { id: id(), cue, go, mode: message.mode, distance: message.distance, armed: false,
         athlete: typeof message.athlete === 'string' ? message.athlete.trim().slice(0, 40) : '' };
       const series = message.series;
@@ -241,7 +238,7 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
       syncMs: Number.isFinite(message.syncMs) ? message.syncMs : undefined,
       rttMs: Number.isFinite(rttMs) ? rttMs : undefined,
       frameMs: Number.isFinite(message.frameMs) ? message.frameMs : undefined,
-      audio: ['touch', 'sound', 'output', 'estimated'].includes(message.audio) ? message.audio : undefined,
+      audio: ['output', 'estimated'].includes(message.audio) ? message.audio : undefined,
       camera: ['capture', 'presentation'].includes(message.camera) ? message.camera : undefined,
       receivedAt: now(),
     };
@@ -251,31 +248,19 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
     if (!Number.isFinite(message.syncMs) || message.syncMs < 0 || message.syncMs > 500) return rejected('clock');
     if (!Number.isFinite(rttMs) || rttMs < 0 || rttMs > 1000) return rejected('rtt');
 
-    const manualStart = run.go === null;
-    const earliestStart = run.mode === 'touch' ? run.armedAt : run.cue;
-    const validFrame = detail.camera && message.frameMs > 0 && message.frameMs <= 85 && Number.isFinite(message.frameMs);
     if (role === 'start') {
       if (run.startEvent) return rejected('duplicate');
-      if (run.mode === 'flying' ? !validFrame : manualStart ? message.audio !== run.mode
-        : !['output', 'estimated'].includes(message.audio)) return rejected(run.mode === 'flying' ? 'frame' : 'audio');
-      if (manualStart ? message.t < earliestStart - message.syncMs
-        || message.t > Math.min(now() + message.syncMs + (run.mode === 'sound' ? 15 : 0), run.cue + 60_000)
-        : Math.abs(message.t - run.go) >= 900) return rejected('start_window');
+      if (!['output', 'estimated'].includes(message.audio)) return rejected('audio');
+      if (Math.abs(message.t - run.go) >= 900) return rejected('start_window');
       run.startEvent = { t: message.t, syncMs: message.syncMs, rttMs, audio: detail.audio };
-      if (run.mode === 'flying') Object.assign(run.startEvent, { camera: message.camera, frameMs: message.frameMs });
-      if (manualStart) {
-        if (run.finishEvent?.t < message.t) {
-          log('finish_discarded', room, 'finish', run.id, { finishT: run.finishEvent.t, startT: message.t });
-          run.finishEvent = null;
-        }
-        broadcast(room, { type: 'started', id: run.id, t: message.t });
-      }
     } else {
       if (run.finishEvent) return rejected('duplicate');
-      if (!validFrame) return rejected('frame');
-      const earliestFinish = run.go !== null ? run.go - 200 : (run.startEvent?.t ?? earliestStart);
-      if (message.t < earliestFinish || (run.go !== null && message.t >= run.go + 60_000)
-        || message.t > now() + 1000) return rejected('finish_window');
+      if (!detail.camera || !Number.isFinite(message.frameMs) || message.frameMs <= 0 || message.frameMs > 85) {
+        return rejected('frame');
+      }
+      if (message.t < run.go - 200 || message.t >= run.go + 60_000 || message.t > now() + 1000) {
+        return rejected('finish_window');
+      }
       run.finishEvent = { t: message.t, receivedAt: now(), syncMs: message.syncMs, rttMs,
         camera: message.camera, frameMs: message.frameMs };
     }
@@ -339,7 +324,7 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
     const t = now();
     for (const [code, room] of rooms) {
       if (room.run && ((!room.run.armed && t >= room.run.cue)
-        || t > (room.run.go ?? room.run.startEvent?.t ?? room.run.cue) + 90_000)) {
+        || t > room.run.go + 90_000)) {
         log('run_timeout', room, undefined, room.run.id, {
           armed: room.run.armed, hasStart: Boolean(room.run.startEvent), hasFinish: Boolean(room.run.finishEvent),
         });

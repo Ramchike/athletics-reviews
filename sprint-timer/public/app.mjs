@@ -57,7 +57,6 @@ let checkingFinish;
 let photo;
 let audio;
 let startClips;
-let microphone;
 let preparing = false;
 let prepareReply;
 const tones = [];
@@ -78,6 +77,7 @@ window.addEventListener('unhandledrejection', () => diagnostic('client_error', {
 
 const routes = {
   timer: ['', 'home-title'],
+  camera: ['camera', 'room-title'],
   athletes: ['athletes', 'athletes-title'],
   athlete: ['athlete', 'athlete-title'],
   'athlete-new': ['athlete-new', 'athlete-new-title'],
@@ -119,11 +119,12 @@ function applyRoute(next, { focus, scroll = 0 } = {}) {
     void socket?.close();
     socket = intent = null;
   }
-  if (route.page === 'timer' && next.page !== 'timer' && localReady) {
+  if (next.page === 'camera' && session?.role !== 'finish') next = { page: 'timer' };
+  if (next.page !== 'camera' && localReady) {
     localReady = false;
     send({ type: 'ready', ready: false });
   }
-  if (next.page !== 'timer') finishCheck();
+  if (next.page !== 'camera') finishCheck();
   route = next;
   if (next.page === 'athlete') {
     if (athleteDetail !== next.value) {
@@ -142,8 +143,11 @@ function applyRoute(next, { focus, scroll = 0 } = {}) {
   render();
   if (next.page === 'scan') void startScanner();
   if (next.page === 'attempt') void openReplay(next.value);
-  if (next.page === 'timer' && camera) $('camera').play().catch(() => {});
-  const heading = $(next.page === 'timer' && session ? 'room-title' : routes[next.page][1]);
+  if (next.page === 'camera') {
+    if (camera) $('camera').play().catch(() => {});
+    else void startCamera();
+  }
+  const heading = $((next.page === 'timer' || next.page === 'camera') && session ? 'room-title' : routes[next.page][1]);
   const returnTarget = $(focus);
   window.scrollTo(0, scroll);
   (returnTarget?.getClientRects().length ? returnTarget : heading).focus({ preventScroll: true });
@@ -260,8 +264,6 @@ function notice(message) {
 function resetRun() {
   if (run && recording) saveDiagnosticClip(run.id, recording, 'cancelled', photo);
   recording = null;
-  microphone?.stop();
-  microphone = null;
   clearTimeout(reportTimer);
   stopAudioWatch?.();
   stopAudioWatch = undefined;
@@ -403,14 +405,13 @@ function onMessage(message, receivedAt) {
       if (run && message.run?.id !== run.id && message.result?.id !== run.id) resetRun();
       if (run && message.run?.armed) armRun(run.id);
       else if (role === 'finish' && run?.cameraArmed) send({ type: 'armed', id: run.id });
-      if (run?.go === null && message.run?.startEvent) acceptStart(message.run.startEvent.t);
       if (pending && message.run?.id === pending.id) send(pending);
       telemetry.bind(diagnosticId);
       if (lastClose !== undefined) diagnostic('socket_resumed', { code: lastClose }, message.run?.id);
       lastClose = undefined;
       if (message.result) displayResult(message.result);
       if (entering) {
-        if (['join', 'scan'].includes(route.page)) navigate('timer', undefined, { replace: true });
+        if (role === 'finish') navigate('camera', undefined, { replace: true });
         else if (route.page === 'timer') {
           render();
           $('room-title').focus({ preventScroll: true });
@@ -440,19 +441,18 @@ function onMessage(message, receivedAt) {
       clearTimeout(prepareReply);
       prepareReply = undefined;
       const clock = sync();
+      const onTimer = route.page === (session.role === 'finish' ? 'camera' : 'timer');
       diagnostic('prepare_clock', { rttMs: clock?.rtt, syncMs: clock?.uncertainty, offsetMs: clock?.offset,
         samples: samples.length, clockOk: Boolean(stableClock(clock)), hidden: document.hidden,
-        onTimer: route.page === 'timer', ready: localReady, hasCamera: Boolean(camera?.metrics().camera) }, message.run.id);
-      const failure = document.hidden || route.page !== 'timer' ? ['screen', 'Открой экран таймера и повтори.']
+        onTimer, ready: localReady, hasCamera: Boolean(camera?.metrics().camera) }, message.run.id);
+      const failure = document.hidden || !onTimer ? ['screen', 'Открой экран таймера и повтори.']
         : !stableClock(clock) ? ['clock', 'Часы этого телефона слишком неточны. Дождись готовности обоих телефонов.']
         : session.role === 'finish' && !localReady ? ['readiness', 'Нажми «Финиш готов» и повтори.']
-        : (session.role === 'finish' || message.run.mode === 'flying') && !camera?.metrics().camera
+        : session.role === 'finish' && !camera?.metrics().camera
           ? ['camera', 'Проверь камеру на этом телефоне и повтори.'] : null;
       if (failure) {
         const [reason, messageText] = failure;
         send({ type: 'cancel', id: message.run.id, reason });
-        microphone?.stop();
-        microphone = null;
         notice(messageText);
         break;
       }
@@ -486,9 +486,6 @@ function onMessage(message, receivedAt) {
     case 'armed':
       armRun(message.id);
       break;
-    case 'started':
-      if (run?.id === message.id && run.go === null) acceptStart(message.t);
-      break;
     case 'cancelled':
       if (run?.id === message.id) {
         resetRun();
@@ -503,10 +500,6 @@ function onMessage(message, receivedAt) {
       prepareReply = undefined;
       if (message.code === 'session' && session) leave();
       intent = null;
-      if (!run) {
-        microphone?.stop();
-        microphone = null;
-      }
       if (message.code === 'join') {
         openCodeEntry();
         joinError(message.text);
@@ -520,8 +513,7 @@ function onMessage(message, receivedAt) {
 function armRun(id) {
   if (run?.id !== id || run.armed) return;
   run.armed = true;
-  if (session.role === 'start' && run.mode === 'sound') microphone?.arm(run);
-  if (session.role === 'start' && run.go !== null) playStart();
+  if (session.role === 'start') playStart();
 }
 
 function tick() {
@@ -529,15 +521,10 @@ function tick() {
   const t = performance.now() + run.clock.offset;
   let phase = 'Проверка финиша';
   let clock = '—';
-  if (run.armed && run.go === null) {
-    phase = run.mode === 'touch' ? 'Готов к старту касанием' : t < run.cue ? 'Приготовься'
-      : run.mode === 'flying' ? 'Ожидаем проход на старте' : 'Ожидаем внешний звук';
-    if (pending?.camera && session.role === 'finish') phase = 'Финиш снят · ждём метку старта';
-  } else if (run.armed) {
+  if (run.armed) {
     phase = t >= run.go ? 'Забег идёт' : t < run.cue ? 'Приготовься' : 'Стартовый сигнал';
     if (pending?.camera && session.role === 'finish') phase = 'Финиш снят · ждём результат';
-    if (run.mode === 'countdown' && t >= run.cue && t < run.go) clock = String(Math.ceil((run.go - t) / 1000));
-    if (run.mode === 'random' && t >= run.cue && t < run.go) clock = t < run.cue + setDelayMs ? 'На старт' : 'Внимание';
+    if (t >= run.cue && t < run.go) clock = t < run.cue + setDelayMs ? 'На старт' : 'Внимание';
     if (t >= run.go) clock = format(t - run.go);
   }
   if ($('run-phase').textContent !== phase) text('run-phase', phase);
@@ -556,61 +543,8 @@ function report(fields) {
   diagnostic('event_send', { t, camera, audio, frameMs, syncMs, rttMs, sent, localDelayMs });
 }
 
-function releaseFromPad(event) {
-  if (session?.role !== 'start' || !run?.armed || run.mode !== 'touch' || run.go !== null) return;
-  const received = performance.now();
-  const t = event.timeStamp > 0 && event.timeStamp <= received ? event.timeStamp : received;
-  run.go = t + run.clock.offset;
-  report({ t, audio: 'touch' });
-  render();
-}
-
-function acceptStart(t) {
-  run.go = t;
-  if (pending?.camera && pending.t < t) {
-    pending = null;
-    photo = null;
-  }
-}
-
-async function openMicrophone() {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false,
-  });
-  try {
-    await audio.audioWorklet.addModule('/sound-trigger.mjs');
-    const input = audio.createMediaStreamSource(stream);
-    const detector = new AudioWorkletNode(audio, 'stvor-sound-trigger');
-    input.connect(detector).connect(audio.destination);
-    let localOrigin;
-    let runId;
-    function stop() {
-      detector.port.close();
-      input.disconnect();
-      detector.disconnect();
-      stream.getTracks().forEach(track => track.stop());
-    }
-    detector.port.onmessage = ({ data: seconds }) => {
-      if (run?.id !== runId || run.go !== null || !Number.isFinite(seconds)) return;
-      const t = localOrigin + seconds * 1000;
-      run.go = t + run.clock.offset;
-      report({ t, audio: 'sound' });
-      stop();
-      microphone = null;
-    };
-    return { stop, arm(attempt) {
-      runId = attempt.id;
-      localOrigin = performance.now() - audio.currentTime * 1000;
-      detector.port.postMessage((attempt.cue - attempt.clock.offset - localOrigin) / 1000);
-    } };
-  } catch (error) {
-    stream.getTracks().forEach(track => track.stop());
-    throw error;
-  }
-}
-
 function playStart() {
-  const { clock, cue, go, mode, id } = run;
+  const { clock, cue, go, id } = run;
   if (!audio) {
     send({ type: 'cancel', id, reason: 'audio' });
     return;
@@ -628,7 +562,7 @@ function playStart() {
   }
   const goAudio = mapping.toAudio(go - clock.offset);
   try {
-    scheduleStart(audio, mode, first, goAudio, startClips, tones);
+    scheduleStart(audio, first, goAudio, startClips, tones);
   } catch {
     stopSounds(tones);
     diagnostic('audio_schedule', { reason: 'audio' });
@@ -748,25 +682,11 @@ async function startRun(event) {
   button.disabled = true;
   notice('');
   const values = new FormData(event.target);
-  const mode = values.get('mode');
-  let setup = 'camera';
   try {
-    if (mode === 'flying') await $('camera').play();
-    if (!['touch', 'flying'].includes(mode)) {
-      setup = 'audio';
-      audio = await openAudio({ playback: mode !== 'sound' });
-      if (mode === 'random') startClips = await loadStartClips(audio);
-    }
-    if (mode === 'sound') {
-      setup = 'microphone';
-      const input = await openMicrophone();
-      if (session !== openingSession) { input.stop(); return; }
-      microphone = input;
-    }
+    audio = await openAudio();
+    startClips = await loadStartClips(audio);
     if (session !== openingSession) return;
     if (!stableClock(sync()) || !remoteReady || !paired || document.hidden) {
-      microphone?.stop();
-      microphone = null;
       notice('Дождись готовности обоих телефонов и повтори.');
       return;
     }
@@ -775,33 +695,59 @@ async function startRun(event) {
     const next = queue && queue.index < queue.athletes.length
       ? { id: queue.id, index: queue.index, total: queue.athletes.length } : undefined;
     if (!send({ type: 'prepare', distance: Number(values.get('distance')), lead: Number(values.get('lead')),
-      mode, athlete: next ? queue.athletes[next.index] : values.get('athlete'), series: next })) {
-      microphone?.stop();
-      microphone = null;
+      mode: 'random', athlete: next ? queue.athletes[next.index] : values.get('athlete'), series: next })) {
       notice('Связь потеряна. Повтори через несколько секунд.');
     } else {
       prepareReply = setTimeout(() => {
         prepareReply = undefined;
-        microphone?.stop();
-        microphone = null;
         notice('Сервер не подтвердил старт. Проверь связь и повтори.');
         render();
       }, 4000);
     }
   } catch {
-    diagnostic('start_setup_failed', { mode, reason: setup });
-    notice(setup === 'microphone'
-      ? 'Микрофон недоступен. Проверь разрешение браузера.'
-      : setup === 'camera' ? 'Камера старта недоступна. Проверь её настройки.'
-      : 'Не удалось подготовить звук. Нажми «Проверить звук» и повтори.');
+    diagnostic('start_setup_failed', { mode: 'random', reason: 'audio' });
+    notice('Не удалось подготовить звук. Нажми «Проверить звук» и повтори.');
   } finally {
     preparing = false;
     render();
   }
 }
 
+const poseSegments = {
+  torso: [[11, 12], [12, 24], [24, 23], [23, 11]],
+  legs: [[23, 25], [25, 27], [27, 31], [24, 26], [26, 28], [28, 32]],
+};
+
+function drawPose(points, width, height, crop) {
+  const overlay = $('pose-overlay');
+  if (overlay.width !== width || overlay.height !== height) {
+    overlay.width = width;
+    overlay.height = height;
+  }
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0, 0, width, height);
+  if (!points) return;
+  const x = point => width * (crop ? crop.offset + point.x * crop.scale : point.x);
+  const visible = point => point && point.visibility >= 0.45 && Number.isFinite(point.x) && Number.isFinite(point.y);
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  for (const [group, color] of [['torso', '#a9f678'], ['legs', '#65d2ff']]) {
+    ctx.strokeStyle = color;
+    for (const [a, b] of poseSegments[group]) {
+      const first = points[a];
+      const last = points[b];
+      if (!visible(first) || !visible(last)) continue;
+      ctx.beginPath();
+      ctx.moveTo(x(first), first.y * height);
+      ctx.lineTo(x(last), last.y * height);
+      ctx.stroke();
+    }
+  }
+}
+
 async function startCamera() {
-  const role = session.role;
+  if (session?.role !== 'finish' || camera || $('camera-button').disabled) return;
+  const openingSession = session;
   const generation = ++cameraGeneration;
   const marker = $('torso-point');
   marker.hidden = true;
@@ -819,7 +765,7 @@ async function startCamera() {
         runId: checkingFinish?.id ?? ((run?.armed || run?.cameraArmed) && !pending ? run.id : null),
         traceId: checkingFinish?.id,
         go: checkingFinish ? -Infinity : run
-          ? (run.go ?? (run.mode === 'touch' ? -Infinity : run.cue)) - run.clock.offset : Infinity,
+          ? run.go - run.clock.offset : Infinity,
         direction: Number($('direction').value),
         line: Number($('line').value) / 100,
         slope: Number($('line-slope').value) / 100,
@@ -832,8 +778,11 @@ async function startCamera() {
           marker.style.top = `${point.y * 100}%`;
         }
       },
+      pose: (points, width, height, crop) => {
+        if (generation === cameraGeneration && route.page === 'camera' && !result) drawPose(points, width, height, crop);
+      },
       metrics: metrics => {
-        text('camera-metrics', [metrics.point ? 'Туловище видно' : 'Туловище пока не видно',
+        text('camera-metrics', [metrics.point ? 'Туловище видно' : metrics.pose ? 'Поза есть, туловище не подтверждено' : 'Поза не найдена',
           metrics.captureFps && `камера ${Math.round(metrics.captureFps)} кадр/с`,
           metrics.fps && `обработка ≈ ${metrics.fps} кадр/с`].filter(Boolean).join(' · '));
         render();
@@ -848,23 +797,23 @@ async function startCamera() {
           return;
         }
         photo = photos;
-        if (role === 'start' && run?.mode === 'flying') acceptStart(event.t + run.clock.offset);
         report(event);
       },
       failed: message => {
         camera = null;
         finishCheck();
         localReady = false;
-        if (role === 'finish') send({ type: 'ready', ready: false });
+        send({ type: 'ready', ready: false });
         if (run && !pending) send({ type: 'cancel', id: run.id, reason: 'camera' });
         notice(message);
         render();
       },
     });
-    if (generation !== cameraGeneration || session?.role !== role) { watcher.stop(); return; }
+    if (generation !== cameraGeneration || session !== openingSession) { watcher.stop(); return; }
     camera = watcher;
     void stayAwake();
     notice('');
+    suggestCameraLine();
   } catch (error) {
     if (generation === cameraGeneration && !loaded) diagnostic('camera_failed', { reason: 'script' });
     if (generation === cameraGeneration) notice(`Камера не готова. ${error.message}`);
@@ -897,7 +846,7 @@ $('start-record-button').onclick = async () => {
       video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false,
     });
-    if (openingSession !== session || $('mode').value === 'flying') {
+    if (openingSession !== session) {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
@@ -923,12 +872,14 @@ function render() {
   const connected = socket?.readyState === WebSocket.OPEN;
   const { page } = route;
   const timer = page === 'timer';
-  const root = timer || page === 'athletes';
+  const cameraPage = page === 'camera' && finish;
+  const fullCamera = cameraPage && !result;
+  const root = timer || page === 'athletes' || (cameraPage && Boolean(result));
   show('mast', root);
   show('primary-nav', root);
-  $('main').dataset.page = page;
+  $('main').dataset.page = fullCamera ? 'camera' : cameraPage ? 'timer' : page;
   show('home', timer && !session);
-  show('room', timer && Boolean(session));
+  show('room', (timer || cameraPage) && Boolean(session));
   show('athlete-page', page === 'athletes');
   show('athlete-detail', page === 'athlete');
   show('athlete-new', page === 'athlete-new');
@@ -936,17 +887,21 @@ function render() {
   show('join-page', page === 'join');
   show('result-page', page === 'attempt');
   show('onboarding', page === 'onboarding');
-  show('history', timer && history.length > (session ? 0 : 1));
+  show('history', (timer || (cameraPage && result)) && history.length > (session ? 0 : 1));
   const firstAttempt = $('attempts').firstElementChild;
   if (firstAttempt) firstAttempt.hidden = !session;
-  $('timer-tab').setAttribute('aria-current', timer ? 'page' : 'false');
+  $('timer-tab').setAttribute('aria-current', timer || cameraPage ? 'page' : 'false');
   $('athletes-tab').setAttribute('aria-current', page === 'athletes' ? 'page' : 'false');
   $('show-onboarding').disabled = Boolean(run);
   $('athletes-tab').disabled = Boolean(run);
   if (!session) return;
   text('room-title', start ? 'На старте' : 'На финише');
+  show('finish-back', cameraPage);
+  $('finish-back').disabled = Boolean(run);
+  show('leave', !cameraPage);
+  show('finish-open', finish && timer && !result);
   text('room-code', session.code);
-  show('diagnostic-id', Boolean(diagnosticId));
+  show('diagnostic-id', !fullCamera && Boolean(diagnosticId));
   if (diagnosticId) text('diagnostic-id', `ID диагностики ${diagnosticId}`);
   const ready = paired && remoteReady && connected && stableClock(clock);
   const status = !connected ? 'Восстанавливаем связь…' : !paired ? 'Ждём второй телефон'
@@ -972,33 +927,27 @@ function render() {
   if (queue) text('series-state', activeQueue
     ? `Серия · попытка ${queue.index + 1} из ${queue.athletes.length}`
     : `Серия завершена · ${queue.athletes.length} попыток`);
-  const flying = $('mode').value === 'flying';
-  show('start-recording', start && !flying);
   show('start-preview', Boolean(startStream));
   $('start-record-button').disabled = openingStartCamera;
   $('start-record-button').setAttribute('aria-pressed', String(Boolean(startStream)));
   text('start-record-button', startStream ? 'Выключить запись старта' : 'Включить запись старта');
-  show('finish-controls', (finish || (start && flying)) && !result);
-  show('diagnostic-clips', !run && (finish || (start && flying)));
-  text('camera-instructions', start
-    ? 'Поставь телефон сбоку на высоте груди. Совмести метку со стартовой чертой.'
-    : 'Поставь телефон сбоку на высоте груди. Совмести метку с ближним краем финишной черты.');
-  show('ready', finish);
+  show('finish-controls', fullCamera);
+  show('diagnostic-clips', !run && !fullCamera && finish);
   show('camera-button', !camera);
   show('camera-settings', Boolean(camera));
+  show('camera-actions', !run);
+  show('camera-guidance', !run);
+  show('camera-instructions', !localReady && !checkingFinish);
+  show('line-options', !run && !localReady && !checkingFinish);
+  show('ready', !run);
+  show('check-finish', !run);
+  show('camera-metrics', !run);
+  show('pose-overlay', !run);
+  text('camera-direction', Number($('direction').value) === 1 ? 'Линия и направление →' : 'Линия и направление ←');
   $('suggest-line').disabled = $('line-slope').disabled = $('line').disabled = $('direction').disabled = Boolean(run || checkingFinish) || localReady;
-  $('start-run').disabled = !ready || preparing || Boolean(prepareReply) || (flying && (!camera?.metrics().camera || checkingFinish));
-  const touch = $('mode').value === 'touch';
-  const sound = $('mode').value === 'sound';
-  show('check-sound', !touch && !sound && !flying);
+  $('start-run').disabled = !ready || preparing || Boolean(prepareReply);
   $('check-sound').disabled = preparing;
   text('check-sound', previewSounds.length ? 'Остановить звук' : 'Проверить звук');
-  text('lead-label', sound ? 'Время на подготовку микрофона'
-    : flying ? 'Пауза до включения засечки' : 'Пауза до первого сигнала');
-  show('lead', !touch);
-  show('lead-label', !touch);
-  $('start-run').firstChild.textContent = touch || sound || flying ? 'Подготовить старт ' : 'Начать отсчёт ';
-  show('touch-pad', Boolean(start && run?.armed && run.mode === 'touch' && run.go === null));
   $('ready').disabled = !camera?.metrics().camera || !connected || !stableClock(clock) || Boolean(run);
   $('check-finish').disabled = !camera?.metrics().camera || Boolean(run);
   text('check-finish', checkingFinish ? 'Отменить проверку' : 'Проверить проход');
@@ -1320,17 +1269,16 @@ $('check-sound').onclick = async () => {
     return;
   }
   const openingSession = session;
-  const mode = $('mode').value;
   preparing = true;
   notice('');
   render();
   try {
     audio = await openAudio();
-    if (mode === 'random') startClips = await loadStartClips(audio);
-    if (session !== openingSession || mode !== $('mode').value || document.hidden) return;
+    startClips = await loadStartClips(audio);
+    if (session !== openingSession || document.hidden) return;
     const first = audio.currentTime + 0.06;
-    const go = first + (mode === 'random' ? setDelayMs / 1000 + 1.5 : 3);
-    scheduleStart(audio, mode, first, go, startClips, previewSounds);
+    const go = first + setDelayMs / 1000 + 1.5;
+    scheduleStart(audio, first, go, startClips, previewSounds);
     previewTimer = setTimeout(() => {
       stopSoundCheck();
       render();
@@ -1345,32 +1293,16 @@ $('check-sound').onclick = async () => {
 };
 $('series-apply').onclick = applySeries;
 $('series-clear').onclick = () => { saveSeries(null); render(); };
-$('mode').onchange = () => {
-  stopSoundCheck();
-  if ($('mode').value === 'flying') stopStartPreview();
-  if ($('mode').value !== 'flying') {
-    cameraGeneration += 1;
-    camera?.stop();
-    camera = null;
-    finishCheck();
-    $('camera-button').disabled = false;
-  }
-  render();
-};
-const pad = $('touch-pad');
-pad.onpointerdown = event => {
-  if (event.isPrimary && event.button === 0) pad.setPointerCapture(event.pointerId);
-};
-pad.onpointerup = event => {
-  if (pad.hasPointerCapture(event.pointerId)) releaseFromPad(event);
-};
-pad.onkeydown = event => {
-  if (event.key === ' ') event.preventDefault();
-};
-pad.onkeyup = event => {
-  if (event.key === ' ') releaseFromPad(event);
-};
 $('camera-button').onclick = startCamera;
+$('finish-open').onclick = () => navigate('camera');
+$('finish-back').onclick = () => navigate('timer', undefined, { replace: true, focus: 'finish-open' });
+
+$('camera').addEventListener('resize', ({ target: video }) => {
+  if (video.videoWidth && video.videoHeight) {
+    $('viewfinder').style.setProperty('--video-ratio', video.videoWidth / video.videoHeight);
+  }
+});
+
 function updateLineOverlay() {
   const center = Number($('line').value);
   const slope = Number($('line-slope').value);
@@ -1379,7 +1311,22 @@ function updateLineOverlay() {
   $('finish-line').style.clipPath = `polygon(${top}% 0, calc(${top}% + 2px) 0, calc(${bottom}% + 2px) 100%, ${bottom}% 100%)`;
 }
 $('line').oninput = $('line-slope').oninput = updateLineOverlay;
-$('suggest-line').onclick = () => {
+$('direction').onchange = render;
+$('viewfinder').onpointerdown = event => {
+  if (!$('line').disabled && event.button === 0) $('viewfinder').setPointerCapture(event.pointerId);
+};
+function positionLine(event) {
+  const view = $('viewfinder');
+  if ($('line').disabled || !view.hasPointerCapture(event.pointerId)) return;
+  const { x, y, width, height } = view.getBoundingClientRect();
+  const center = (event.clientX - x) / width * 100
+    - Number($('line-slope').value) * ((event.clientY - y) / height - 0.5);
+  $('line').value = Math.min(75, Math.max(25, center)).toFixed(1);
+  updateLineOverlay();
+}
+$('viewfinder').onpointermove = $('viewfinder').onpointerup = positionLine;
+
+function suggestCameraLine(manual = false) {
   const video = $('camera');
   if (video.readyState < 2) return;
   const canvas = document.createElement('canvas');
@@ -1389,12 +1336,16 @@ $('suggest-line').onclick = () => {
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
   const suggestion = suggestFinishLine(context.getImageData(0, 0, canvas.width, canvas.height),
     Number($('line').value) / 100, Number($('direction').value));
-  if (!suggestion) return notice('Чёткую полосу рядом с меткой не удалось выделить. Поправь линию вручную.');
+  if (!suggestion) {
+    if (manual) notice('Чёткую полосу рядом с меткой не удалось выделить. Поправь линию вручную.');
+    return;
+  }
   $('line').value = (suggestion.line * 100).toFixed(1);
   $('line-slope').value = (suggestion.slope * 100).toFixed(1);
   updateLineOverlay();
-  notice('Проверь, что метка совпала с ближним краем финишной черты.');
-};
+  notice('Проверь, что предложенная линия совпадает с ближним краем черты.');
+}
+$('suggest-line').onclick = () => suggestCameraLine(true);
 $('ready').onclick = () => {
   finishCheck();
   notice('');
