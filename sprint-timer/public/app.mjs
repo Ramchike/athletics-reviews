@@ -1,3 +1,4 @@
+import { browserDiagnostics } from './diagnostics.mjs';
 import { clockSample, estimateClock } from './timing.mjs';
 import { loadReplay, recordAttempt, storeReplay } from './capture.mjs';
 
@@ -59,6 +60,14 @@ let tones = [];
 let reportTimer;
 let frame;
 let wake;
+let diagnosticId;
+let lastClose;
+const telemetry = browserDiagnostics(message => {
+  try { return send(message); } catch { return false; }
+});
+const diagnostic = (event, data, id = run?.id) => telemetry.log(event, data, id);
+window.addEventListener('error', () => diagnostic('client_error', { reason: 'script' }));
+window.addEventListener('unhandledrejection', () => diagnostic('client_error', { reason: 'promise' }));
 
 const routes = {
   timer: ['', 'home-title'],
@@ -202,10 +211,16 @@ function connect() {
   });
   ws.addEventListener('message', ({ data }) => {
     const receivedAt = performance.now();
-    if (socket === ws) onMessage(JSON.parse(data), receivedAt);
+    if (socket !== ws) return;
+    let message;
+    try { message = JSON.parse(data); }
+    catch { return diagnostic('client_error', { reason: 'socket_message' }); }
+    onMessage(message, receivedAt);
   });
   ws.addEventListener('close', event => {
     if (socket !== ws) return;
+    telemetry.disconnect();
+    lastClose = event.code;
     clearInterval(syncTimer);
     paired = remoteReady = false;
     samples = [];
@@ -257,6 +272,8 @@ function leave() {
   camera = null;
   stopStartPreview();
   photo = result = intent = session = null;
+  telemetry.clear();
+  diagnosticId = lastClose = undefined;
   inviteQr = null;
   text('copy-invite', 'Копировать ссылку');
   $('invite-image').removeAttribute('src');
@@ -284,6 +301,7 @@ function onMessage(message, receivedAt) {
       const { code, role, token } = message;
       intent = null;
       session = { code, role, token };
+      diagnosticId = message.diagnosticId;
       save(sessionStorage, storageKey, session);
       notice('');
       clearInterval(syncTimer);
@@ -303,6 +321,9 @@ function onMessage(message, receivedAt) {
       else if (role === 'finish' && run?.cameraArmed) send({ type: 'armed', id: run.id });
       if (run?.go === null && message.run?.startEvent) acceptStart(message.run.startEvent.t);
       if (pending && message.run?.id === pending.id) send(pending);
+      telemetry.bind(diagnosticId);
+      if (lastClose !== undefined) diagnostic('socket_resumed', { code: lastClose }, message.run?.id);
+      lastClose = undefined;
       if (message.result) displayResult(message.result);
       if (entering) {
         if (['join', 'scan'].includes(route.page)) navigate('timer', undefined, { replace: true });
@@ -333,6 +354,9 @@ function onMessage(message, receivedAt) {
       break;
     case 'prepare': {
       const clock = sync();
+      diagnostic('prepare_clock', { rttMs: clock?.rtt, syncMs: clock?.uncertainty, offsetMs: clock?.offset,
+        samples: samples.length, clockOk: Boolean(stableClock(clock)), hidden: document.hidden,
+        onTimer: route.page === 'timer', ready: localReady, hasCamera: Boolean(camera?.metrics().camera) }, message.run.id);
       if (!stableClock(clock) || document.hidden || route.page !== 'timer'
         || (session.role === 'finish' && !localReady)
         || ((session.role === 'finish' || message.run.mode === 'flying') && !camera?.metrics().camera)) {
@@ -357,6 +381,7 @@ function onMessage(message, receivedAt) {
           }
         }).catch(() => {
           if (run?.id === id) {
+            diagnostic('camera_failed', { reason: 'play' }, id);
             send({ type: 'cancel', id });
             notice('Камера на паузе. Повтори настройку финиша.');
           }
@@ -429,7 +454,9 @@ function report(fields) {
   if (!run || pending) return;
   pending = { type: 'event', id: run.id, ...fields, t: fields.t + run.clock.offset,
     syncMs: run.clock.uncertainty, rttMs: run.clock.rtt };
-  send(pending);
+  const sent = send(pending);
+  const { t, camera, audio, frameMs, syncMs, rttMs } = pending;
+  diagnostic('event_send', { t, camera, audio, frameMs, syncMs, rttMs, sent });
 }
 
 function releaseFromPad(event) {
@@ -493,6 +520,9 @@ function playStart() {
     ? output.contextTime + (local - output.performanceTime) / 1000
     : audio.currentTime + (local - performance.now()) / 1000;
   const first = toAudio(cue - clock.offset);
+  const marginMs = (first - audio.currentTime) * 1000;
+  diagnostic('audio_schedule', { audio: hasOutput ? 'output' : 'estimated', marginMs, leadMs: go - cue,
+    reason: audio.state !== 'running' ? 'not_running' : marginMs < 40 ? 'late' : undefined });
   if (audio.state !== 'running' || first < audio.currentTime + 0.04) {
     send({ type: 'cancel', id });
     resetRun();
@@ -523,6 +553,7 @@ function playStart() {
   reportTimer = setTimeout(() => {
     if (run?.id !== id) return;
     if (audio.state !== 'running') {
+      diagnostic('audio_schedule', { reason: 'interrupted' });
       send({ type: 'cancel', id });
       resetRun();
       notice('Аудио прервалось. Повтори старт.');
@@ -539,6 +570,8 @@ function playStart() {
 function displayResult(message, receivedAt) {
   const resultArrivalMs = run?.id === message.id && Number.isFinite(receivedAt)
     && Number.isFinite(message.finishAt) ? Math.round(receivedAt + run.clock.offset - message.finishAt) : null;
+  diagnostic('result_received', { arrivalMs: resultArrivalMs ?? undefined,
+    restored: !Number.isFinite(receivedAt) }, message.id);
   if (run?.id === message.id && (recording || photo)) {
     const { id } = message;
     const { role } = session;
@@ -547,7 +580,10 @@ function displayResult(message, receivedAt) {
     const saved = Promise.resolve(stopped).then(video => storeReplay({ id, role, photos, video }));
     recording = null;
     replayWrites.set(id, saved);
-    saved.catch(() => notice('Не удалось сохранить запись на этом телефоне.')).finally(() => replayWrites.delete(id));
+    saved.catch(() => {
+      diagnostic('replay_failed', undefined, id);
+      notice('Не удалось сохранить запись на этом телефоне.');
+    }).finally(() => replayWrites.delete(id));
   }
   resetRun();
   result = message;
@@ -600,16 +636,19 @@ async function startRun(event) {
   button.disabled = true;
   notice('');
   const values = new FormData(event.target);
+  const mode = values.get('mode');
+  let setup = 'camera';
   try {
-    const mode = values.get('mode');
     if (mode === 'flying') await $('camera').play();
     if (!['touch', 'flying'].includes(mode)) {
+      setup = 'audio';
       const Audio = window.AudioContext || window.webkitAudioContext;
       audio ??= new Audio({ latencyHint: 'interactive' });
       await audio.resume();
       if (audio.state !== 'running') throw new Error('Аудио недоступно.');
     }
     if (mode === 'sound') {
+      setup = 'microphone';
       const input = await openMicrophone();
       if (session !== openingSession) { input.stop(); return; }
       microphone = input;
@@ -626,6 +665,7 @@ async function startRun(event) {
       notice('Связь потеряна. Повтори через несколько секунд.');
     }
   } catch {
+    diagnostic('start_setup_failed', { mode, reason: setup });
     notice(values.get('mode') === 'sound'
       ? 'Микрофон недоступен. Проверь разрешение браузера.'
       : values.get('mode') === 'flying' ? 'Камера старта недоступна. Проверь её настройки.'
@@ -643,9 +683,14 @@ async function startCamera() {
   marker.hidden = true;
   $('camera-button').disabled = true;
   notice('Загружается камера и модель…');
+  let loaded = false;
   try {
     const { watchFinish } = await import('./finish.mjs');
+    loaded = true;
     const watcher = await watchFinish($('camera'), {
+      diagnostic: (event, data, id) => {
+        if (generation === cameraGeneration) diagnostic(event, data, id);
+      },
       config: () => ({
         runId: checkingFinish ? 'check-finish' : (run?.armed || run?.cameraArmed) && !pending ? run.id : null,
         go: checkingFinish ? -Infinity : run
@@ -691,6 +736,7 @@ async function startCamera() {
     void stayAwake();
     notice('');
   } catch (error) {
+    if (generation === cameraGeneration && !loaded) diagnostic('camera_failed', { reason: 'script' });
     if (generation === cameraGeneration) notice(`Камера не готова. ${error.message}`);
   } finally {
     if (generation === cameraGeneration) {
@@ -770,6 +816,8 @@ function render() {
   if (!session) return;
   text('room-title', start ? 'На старте' : 'На финише');
   text('room-code', session.code);
+  show('diagnostic-id', Boolean(diagnosticId));
+  if (diagnosticId) text('diagnostic-id', `ID диагностики ${diagnosticId}`);
   const ready = paired && remoteReady && connected && stableClock(clock);
   const status = !connected ? 'Восстанавливаем связь…' : !paired ? 'Ждём второй телефон'
     : !clock ? 'Сверяем часы…' : !stableClock(clock) ? 'Связь слишком нестабильна для старта' : remoteReady ? 'Оба телефона готовы'
@@ -1160,6 +1208,8 @@ $('ready').onclick = () => {
 };
 $('check-finish').onclick = () => {
   checkingFinish = !checkingFinish;
+  diagnostic('line_check', { enabled: checkingFinish, line: Number($('line').value) / 100,
+    direction: Number($('direction').value) });
   if (checkingFinish && localReady) {
     localReady = false;
     send({ type: 'ready', ready: false });
@@ -1190,6 +1240,7 @@ $('again').onclick = () => {
   if (camera) $('camera').play().catch(() => notice('Камера на паузе. Повтори настройку финиша.'));
 };
 document.addEventListener('visibilitychange', () => {
+  diagnostic('visibility', { hidden: document.hidden });
   if (!document.hidden && session) void stayAwake();
   if (document.hidden && run && !pending) {
     send({ type: 'cancel', id: run.id });

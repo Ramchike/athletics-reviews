@@ -1,5 +1,6 @@
 import { FilesetResolver, PoseLandmarker } from './vendor/vision_bundle.mjs';
 import { crossing, torsoPoint } from './timing.mjs';
+import { cameraErrorName } from './diagnostics.mjs';
 
 function markCrossing(context, line, point) {
   const { width, height } = context.canvas;
@@ -12,26 +13,40 @@ function markCrossing(context, line, point) {
 }
 
 export async function watchFinish(video, handlers) {
-  if (!navigator.mediaDevices?.getUserMedia || !video.requestVideoFrameCallback) {
-    throw new Error('Для камеры открой HTTPS в браузере с поддержкой захвата кадров.');
-  }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, frameRate: { ideal: 60 } },
-    audio: false,
-  });
+  const { diagnostic = () => {} } = handlers;
+  let stage = 'unsupported';
+  let stream;
   let model;
+  let began = performance.now();
   try {
+    if (!navigator.mediaDevices?.getUserMedia || !video.requestVideoFrameCallback) {
+      throw new Error('Для камеры открой HTTPS в браузере с поддержкой захвата кадров.');
+    }
+    stage = 'get_media';
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, frameRate: { ideal: 60 } },
+      audio: false,
+    });
+    stage = 'play';
     video.srcObject = stream;
     await video.play();
+    const { facingMode: facing, frameRate: fps } = stream.getVideoTracks()[0].getSettings();
+    diagnostic('camera_open', { facing, fps, width: video.videoWidth, height: video.videoHeight,
+      elapsedMs: performance.now() - began });
+    stage = 'wasm';
+    began = performance.now();
     const files = await FilesetResolver.forVisionTasks('/vendor/wasm');
+    stage = 'model';
     model = await PoseLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: '/pose.task' },
       runningMode: 'VIDEO',
       numPoses: 1,
     });
+    diagnostic('model_ready', { elapsedMs: performance.now() - began, inputWidth: 640 });
   } catch (error) {
-    stream.getTracks().forEach(track => track.stop());
+    stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
+    diagnostic('camera_failed', { reason: cameraErrorName(error, stage) });
     throw error;
   }
 
@@ -47,6 +62,20 @@ export async function watchFinish(video, handlers) {
   let lastArmed;
   let lastMetricsAt = -Infinity;
   let framesSinceMetrics = 0;
+  let window;
+  let lastFrameT;
+  let lastPresented;
+
+  function flushWindow(now) {
+    if (!window) return;
+    const { config, at, camera, frames, modelTotal, intervals, frameTotal, ...metrics } = window;
+    diagnostic('frame_window', {
+      ...metrics, frames, camera, line: config.line, direction: config.direction, windowMs: now - at,
+      meanModelMs: frames ? modelTotal / frames : undefined,
+      meanFrameMs: intervals ? frameTotal / intervals : undefined,
+    }, config.runId);
+    window = null;
+  }
 
   const next = (now, metadata) => {
     if (!active) return;
@@ -54,12 +83,41 @@ export async function watchFinish(video, handlers) {
     const hasCapture = Number.isFinite(metadata.captureTime);
     const camera = hasCapture ? 'capture' : 'presentation';
     const t = hasCapture ? metadata.captureTime : metadata.presentationTime;
-    if (!Number.isFinite(t)) return;
     const config = handlers.config();
-    if (captureMode !== camera || config.runId !== lastArmed) previous = null;
+    if (captureMode !== camera || config.runId !== lastArmed) {
+      previous = null;
+      flushWindow(now);
+      lastPresented = lastFrameT = undefined;
+    }
     captureMode = camera;
     lastArmed = config.runId;
-    if (t <= (previous?.t ?? -Infinity)) return;
+    if (window && now - window.at >= 2000) flushWindow(now);
+    if (config.runId && !window) {
+      window = { config, at: now, camera, frames: 0, skipped: 0, badStamp: 0, pose: 0, torso: 0,
+        preGate: 0, over85: 0, modelTotal: 0, maxModelMs: 0, frameTotal: 0, maxFrameMs: 0,
+        intervals: 0, maxCallbackMs: 0 };
+    }
+    if (window) {
+      const gap = t - lastFrameT;
+      if (gap > 0 && Number.isFinite(gap)) {
+        window.intervals += 1;
+        window.frameTotal += gap;
+        window.maxFrameMs = Math.max(window.maxFrameMs, gap);
+        if (gap > 85) window.over85 += 1;
+      }
+      if (Number.isFinite(t)) lastFrameT = t;
+      const skipped = metadata.presentedFrames - lastPresented - 1;
+      if (skipped > 0) window.skipped += skipped;
+      lastPresented = metadata.presentedFrames;
+      if (Number.isFinite(metadata.presentationTime)) {
+        window.maxCallbackMs = Math.max(window.maxCallbackMs, now - metadata.presentationTime);
+      }
+    }
+    if (!Number.isFinite(t) || t <= (previous?.t ?? -Infinity)) {
+      if (window) window.badStamp += 1;
+      return;
+    }
+    let stage = 'frame_processing';
     try {
       const width = Math.min(640, video.videoWidth);
       const height = Math.round(width * video.videoHeight / video.videoWidth);
@@ -69,9 +127,19 @@ export async function watchFinish(video, handlers) {
       }
       ctx.drawImage(video, 0, 0, width, height);
       const began = performance.now();
+      stage = 'inference';
       const pose = model.detectForVideo(canvas, now).landmarks[0];
+      stage = 'frame_processing';
       const modelMs = performance.now() - began;
       const point = pose ? torsoPoint(pose, config.direction) : null;
+      if (window) {
+        window.frames += 1;
+        window.modelTotal += modelMs;
+        window.maxModelMs = Math.max(window.maxModelMs, modelMs);
+        if (pose) window.pose += 1;
+        if (point) window.torso += 1;
+        if (t < config.go) window.preGate += 1;
+      }
       latest = { ...latest, camera, modelMs, point };
       handlers.position?.(point);
       framesSinceMetrics += 1;
@@ -87,7 +155,15 @@ export async function watchFinish(video, handlers) {
       }
       const after = { t, x: point.x, y: point.y };
       const crossed = crossing(previous, after, config.line, config.direction);
+      const straddles = previous && (previous.x - config.line) * config.direction < 0
+        && (after.x - config.line) * config.direction >= 0;
+      if (straddles) {
+        diagnostic('line_crossing', { camera, frameMs: t - previous.t, line: config.line,
+          direction: config.direction, beforeX: previous.x, afterX: after.x, t: crossed ?? undefined, modelMs,
+          check: config.runId === 'check-finish', over85: t - previous.t > 85 }, config.runId);
+      }
       if (crossed !== null) {
+        flushWindow(now);
         markCrossing(priorContext, config.line, previous);
         markCrossing(ctx, config.line, point);
         handlers.crossed({ t: crossed, camera, frameMs: t - previous.t,
@@ -101,6 +177,7 @@ export async function watchFinish(video, handlers) {
       }
       previous = after;
     } catch {
+      diagnostic('camera_failed', { reason: stage }, config.runId);
       stop();
       handlers.failed('Обработка кадров остановилась. Включи камеру заново.');
     }
@@ -109,6 +186,8 @@ export async function watchFinish(video, handlers) {
   function stop() {
     if (!active) return;
     active = false;
+    flushWindow(performance.now());
+    diagnostic('camera_stopped');
     video.cancelVideoFrameCallback(frameId);
     stream.getTracks().forEach(track => track.stop());
     video.srcObject = null;
@@ -118,6 +197,7 @@ export async function watchFinish(video, handlers) {
   for (const track of stream.getVideoTracks()) {
     track.addEventListener('ended', () => {
       if (!active) return;
+      diagnostic('camera_failed', { reason: 'track_ended' }, lastArmed);
       stop();
       handlers.failed('Камера отключилась. Включи её заново.');
     });

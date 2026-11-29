@@ -5,6 +5,16 @@ services:
       dockerfile: Dockerfile
     environment:
       PUBLIC_ORIGIN: https://stvor.theinventive.tech
+    volumes:
+      - diagnostics:/var/lib/stvor/diagnostics
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
     restart: unless-stopped
     mem_limit: 256m
     cpus: 0.50
+
+volumes:
+  diagnostics:

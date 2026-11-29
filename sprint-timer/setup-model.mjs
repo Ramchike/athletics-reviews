@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { poseVersion } from './public/pose-model.mjs';
 
-const source = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
-const expectedHash = '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a';
+const source = `https://storage.googleapis.com/mediapipe-models/pose_landmarker/${poseVersion.model}/pose_landmarker_lite.task`;
+const expectedHash = poseVersion.sha256;
 const model = fileURLToPath(new URL('./public/pose.task', import.meta.url));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 

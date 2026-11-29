@@ -26,7 +26,8 @@ async function client(t, url) {
 }
 
 test('two clients pair, arm, reconnect and get the same result with late delivery', async t => {
-  const server = createTimerServer();
+  const entries = [];
+  const server = createTimerServer({ diagnostics: { log: entry => entries.push(entry) } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -35,7 +36,7 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   const finish = await client(t, url);
   assert.equal(await (await fetch(url.replace('ws:', 'http:').replace('/ws', '/healthz'))).text(), 'ok');
   start.send({ type: 'create' });
-  const { code } = await start.get('session');
+  const { code, diagnosticId } = await start.get('session');
   finish.send({ type: 'join', code: 'неверный' });
   assert.match((await finish.get('error')).text, /Сверь код/);
   finish.send({ type: 'join', code });
@@ -59,6 +60,10 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
 
   // Test events use a near-future finish, independent of audio/camera hardware.
   // Delay actual packet delivery beyond that event time.
+  assert.equal(session.diagnosticId, diagnosticId);
+  resumed.send({ type: 'diagnostic', id: run.id, event: 'frame_window',
+    data: { frames: 34, meanFrameMs: 31.1, maxModelMs: 36, camera: 'presentation', athlete: 'Рамир', photo: 'data:image' } });
+  resumed.send({ type: 'event', id: run.id, t: run.go + 120, syncMs: 4, frameMs: 86, camera: 'capture' });
   const finishOffset = 120;
   const startEvent = { type: 'event', id: run.id, t: run.go, syncMs: 2, rttMs: 15, audio: 'output' };
   start.send(startEvent);
@@ -73,6 +78,16 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   assert.equal(first.finishAt, run.go + finishOffset);
   assert.ok(first.finishToServerMs >= 250);
   assert.deepEqual(first, await resumed.get('result'));
+  const findEntry = event => entries.find(entry => entry.runId === run.id && entry.event === event);
+  assert.equal(findEntry('event_rejected').data.reason, 'frame');
+  assert.equal(findEntry('run_result').data.duration, finishOffset);
+  const frames = findEntry('frame_window');
+  assert.equal(frames.roomId, diagnosticId);
+  assert.equal(frames.source, 'browser');
+  assert.equal(frames.role, 'finish');
+  assert.deepEqual(frames.data, { frames: 34, meanFrameMs: 31.1, maxModelMs: 36, camera: 'presentation' });
+  assert.ok(!JSON.stringify(entries).includes(session.token));
+  assert.ok(!JSON.stringify(entries).includes('Рамир'));
 
   resumed.send({ type: 'ready', ready: true });
   await start.get('status', value => value.ready);
