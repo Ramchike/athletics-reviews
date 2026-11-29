@@ -20,6 +20,8 @@ export function estimateClock(samples, now) {
   return { rtt: best.rtt, offset: (lower + upper) / 2, uncertainty: (upper - lower) / 2 };
 }
 
+export const stableClock = clock => clock && clock.uncertainty <= 100;
+
 export function crossing(before, after, line, direction) {
   if (!before || after.t <= before.t || after.t - before.t > 85
     || (before.x - line) * direction >= 0 || (after.x - line) * direction < 0) return null;

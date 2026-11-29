@@ -1,6 +1,7 @@
 import { browserDiagnostics } from './diagnostics.mjs';
-import { clockSample, estimateClock } from './timing.mjs';
+import { clockSample, estimateClock, stableClock } from './timing.mjs';
 import { loadReplay, recordAttempt, storeReplay } from './capture.mjs';
+import { loadStartClips, openAudio, scheduleStart, setDelayMs, stopSounds } from './start-audio.mjs';
 
 const $ = id => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
@@ -54,9 +55,12 @@ let recording;
 let checkingFinish = false;
 let photo;
 let audio;
+let startClips;
 let microphone;
 let preparing = false;
-let tones = [];
+const tones = [];
+const previewSounds = [];
+let previewTimer;
 let reportTimer;
 let frame;
 let wake;
@@ -199,8 +203,6 @@ function sync() {
   return estimateClock(samples.filter(sample => current - sample.at < 18_000), current);
 }
 
-const stableClock = clock => clock && clock.rtt <= 160 && clock.uncertainty <= 100;
-
 function connect() {
   if (socket && socket.readyState < WebSocket.CLOSING) return;
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`);
@@ -257,15 +259,18 @@ function resetRun() {
   microphone = null;
   clearTimeout(reportTimer);
   cancelAnimationFrame(frame);
-  for (const oscillator of tones) {
-    try { oscillator.stop(); } catch { /* The node has already stopped. */ }
-  }
-  tones = [];
+  stopSounds(tones);
   run = pending = null;
+}
+
+function stopSoundCheck() {
+  clearTimeout(previewTimer);
+  stopSounds(previewSounds);
 }
 
 function leave() {
   resetRun();
+  stopSoundCheck();
   cameraGeneration += 1;
   $('camera-button').disabled = false;
   camera?.stop();
@@ -357,13 +362,17 @@ function onMessage(message, receivedAt) {
       diagnostic('prepare_clock', { rttMs: clock?.rtt, syncMs: clock?.uncertainty, offsetMs: clock?.offset,
         samples: samples.length, clockOk: Boolean(stableClock(clock)), hidden: document.hidden,
         onTimer: route.page === 'timer', ready: localReady, hasCamera: Boolean(camera?.metrics().camera) }, message.run.id);
-      if (!stableClock(clock) || document.hidden || route.page !== 'timer'
-        || (session.role === 'finish' && !localReady)
-        || ((session.role === 'finish' || message.run.mode === 'flying') && !camera?.metrics().camera)) {
-        send({ type: 'cancel', id: message.run.id });
+      const failure = document.hidden || route.page !== 'timer' ? ['screen', 'Открой экран таймера и повтори.']
+        : !stableClock(clock) ? ['clock', 'Часы этого телефона слишком неточны. Дождись готовности обоих телефонов.']
+        : session.role === 'finish' && !localReady ? ['readiness', 'Нажми «Финиш готов» и повтори.']
+        : (session.role === 'finish' || message.run.mode === 'flying') && !camera?.metrics().camera
+          ? ['camera', 'Проверь камеру на этом телефоне и повтори.'] : null;
+      if (failure) {
+        const [reason, messageText] = failure;
+        send({ type: 'cancel', id: message.run.id, reason });
         microphone?.stop();
         microphone = null;
-        notice('Устройство не готово. Проверь связь, экран и камеру.');
+        notice(messageText);
         break;
       }
       notice('');
@@ -382,7 +391,7 @@ function onMessage(message, receivedAt) {
         }).catch(() => {
           if (run?.id === id) {
             diagnostic('camera_failed', { reason: 'play' }, id);
-            send({ type: 'cancel', id });
+            send({ type: 'cancel', id, reason: 'camera' });
             notice('Камера на паузе. Повтори настройку финиша.');
           }
         });
@@ -442,7 +451,7 @@ function tick() {
     phase = t >= run.go ? 'Забег идёт' : t < run.cue ? 'Приготовься' : 'Стартовый сигнал';
     if (pending?.camera && session.role === 'finish') phase = 'Финиш снят · ждём результат';
     if (run.mode === 'countdown' && t >= run.cue && t < run.go) clock = String(Math.ceil((run.go - t) / 1000));
-    if (run.mode === 'random' && t >= run.cue && t < run.go) clock = t < run.cue + 1200 ? 'На старт' : 'Внимание';
+    if (run.mode === 'random' && t >= run.cue && t < run.go) clock = t < run.cue + setDelayMs ? 'На старт' : 'Внимание';
     if (t >= run.go) clock = format(t - run.go);
   }
   if ($('run-phase').textContent !== phase) text('run-phase', phase);
@@ -514,50 +523,38 @@ async function openMicrophone() {
 
 function playStart() {
   const { clock, cue, go, mode, id } = run;
-  const output = audio.getOutputTimestamp?.();
+  const output = audio?.getOutputTimestamp?.();
+  if (!audio) {
+    send({ type: 'cancel', id, reason: 'audio' });
+    return;
+  }
   const hasOutput = output?.performanceTime > 0;
+  const localOrigin = performance.now() - audio.currentTime * 1000;
   const toAudio = local => hasOutput
     ? output.contextTime + (local - output.performanceTime) / 1000
-    : audio.currentTime + (local - performance.now()) / 1000;
+    : (local - localOrigin) / 1000;
   const first = toAudio(cue - clock.offset);
   const marginMs = (first - audio.currentTime) * 1000;
   diagnostic('audio_schedule', { audio: hasOutput ? 'output' : 'estimated', marginMs, leadMs: go - cue,
     reason: audio.state !== 'running' ? 'not_running' : marginMs < 40 ? 'late' : undefined });
   if (audio.state !== 'running' || first < audio.currentTime + 0.04) {
-    send({ type: 'cancel', id });
-    resetRun();
-    notice('Сигнал не успел подготовиться. Проверь связь и повтори.');
+    send({ type: 'cancel', id, reason: audio.state === 'running' ? 'late' : 'audio' });
     return;
   }
   const goAudio = toAudio(go - clock.offset);
-  function tone(at, hz, length) {
-    const oscillator = audio.createOscillator();
-    const gain = audio.createGain();
-    oscillator.frequency.value = hz;
-    gain.gain.setValueAtTime(0, at);
-    gain.gain.linearRampToValueAtTime(0.7, at + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.001, at + length);
-    oscillator.connect(gain).connect(audio.destination);
-    oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
-    oscillator.start(at);
-    oscillator.stop(at + length);
-    tones.push(oscillator);
+  try {
+    scheduleStart(audio, mode, first, goAudio, startClips, tones);
+  } catch {
+    stopSounds(tones);
+    diagnostic('audio_schedule', { reason: 'audio' });
+    send({ type: 'cancel', id, reason: 'audio' });
+    return;
   }
-  if (mode === 'countdown') {
-    for (let step = 0; step < 3; step++) tone(first + step, 540, 0.11);
-  } else {
-    tone(first, 400, 0.16);
-    tone(first + 1.2, 600, 0.16);
-  }
-  tone(goAudio, 970, 0.26);
   reportTimer = setTimeout(() => {
     if (run?.id !== id) return;
     if (audio.state !== 'running') {
       diagnostic('audio_schedule', { reason: 'interrupted' });
-      send({ type: 'cancel', id });
-      resetRun();
-      notice('Аудио прервалось. Повтори старт.');
-      render();
+      send({ type: 'cancel', id, reason: 'audio' });
       return;
     }
     const stamp = audio.getOutputTimestamp?.();
@@ -629,7 +626,8 @@ async function stayAwake() {
 
 async function startRun(event) {
   event.preventDefault();
-  if (preparing || !sync() || !remoteReady || !paired) return;
+  if (preparing || run || !stableClock(sync()) || !remoteReady || !paired) return;
+  stopSoundCheck();
   preparing = true;
   const openingSession = session;
   const button = $('start-run');
@@ -642,10 +640,8 @@ async function startRun(event) {
     if (mode === 'flying') await $('camera').play();
     if (!['touch', 'flying'].includes(mode)) {
       setup = 'audio';
-      const Audio = window.AudioContext || window.webkitAudioContext;
-      audio ??= new Audio({ latencyHint: 'interactive' });
-      await audio.resume();
-      if (audio.state !== 'running') throw new Error('Аудио недоступно.');
+      audio = await openAudio({ playback: mode !== 'sound' });
+      if (mode === 'random') startClips = await loadStartClips(audio);
     }
     if (mode === 'sound') {
       setup = 'microphone';
@@ -654,6 +650,12 @@ async function startRun(event) {
       microphone = input;
     }
     if (session !== openingSession) return;
+    if (!stableClock(sync()) || !remoteReady || !paired || document.hidden) {
+      microphone?.stop();
+      microphone = null;
+      notice('Дождись готовности обоих телефонов и повтори.');
+      return;
+    }
     void stayAwake();
     const queue = currentSeries();
     const next = queue && queue.index < queue.athletes.length
@@ -666,10 +668,10 @@ async function startRun(event) {
     }
   } catch {
     diagnostic('start_setup_failed', { mode, reason: setup });
-    notice(values.get('mode') === 'sound'
+    notice(setup === 'microphone'
       ? 'Микрофон недоступен. Проверь разрешение браузера.'
-      : values.get('mode') === 'flying' ? 'Камера старта недоступна. Проверь её настройки.'
-      : 'Не удалось включить звук. Проверь разрешения и громкость.');
+      : setup === 'camera' ? 'Камера старта недоступна. Проверь её настройки.'
+      : 'Не удалось подготовить звук. Нажми «Проверить звук» и повтори.');
   } finally {
     preparing = false;
     render();
@@ -726,7 +728,7 @@ async function startCamera() {
         checkingFinish = false;
         localReady = false;
         if (role === 'finish') send({ type: 'ready', ready: false });
-        if (run && !pending) send({ type: 'cancel', id: run.id });
+        if (run && !pending) send({ type: 'cancel', id: run.id, reason: 'camera' });
         notice(message);
         render();
       },
@@ -859,6 +861,9 @@ function render() {
   $('start-run').disabled = !ready || preparing || (flying && (!camera?.metrics().camera || checkingFinish));
   const touch = $('mode').value === 'touch';
   const sound = $('mode').value === 'sound';
+  show('check-sound', !touch && !sound && !flying);
+  $('check-sound').disabled = preparing;
+  text('check-sound', previewSounds.length ? 'Остановить звук' : 'Проверить звук');
   text('lead-label', sound ? 'Время на подготовку микрофона'
     : flying ? 'Пауза до включения засечки' : 'Пауза до первого сигнала');
   show('lead', !touch);
@@ -876,6 +881,7 @@ function render() {
     result.series && `${result.series.index + 1}/${result.series.total}`].filter(Boolean).join(' · '));
   text('result-time', `${format(result.duration)} с`);
   const kind = result.audio === 'sound' ? 'Оценка · микрофон требует калибровки'
+    : result.syncMs > 20 ? `Оценка · погрешность синхронизации до ${Math.ceil(result.syncMs)} мс`
     : result.camera === 'presentation' || result.startCamera === 'presentation' || result.audio === 'estimated'
     ? 'Оценка · браузер подставил запасную метку' : 'Тренировочный замер · нужна калибровка телефонов';
   text('result-quality', kind);
@@ -1170,9 +1176,41 @@ $('scan-manual').onclick = openCodeEntry;
 $('join-back').onclick = () => goBack();
 
 $('start-form').onsubmit = startRun;
+$('check-sound').onclick = async () => {
+  if (preparing || run) return;
+  if (previewSounds.length) {
+    stopSoundCheck();
+    render();
+    return;
+  }
+  const openingSession = session;
+  const mode = $('mode').value;
+  preparing = true;
+  notice('');
+  render();
+  try {
+    audio = await openAudio();
+    if (mode === 'random') startClips = await loadStartClips(audio);
+    if (session !== openingSession || mode !== $('mode').value || document.hidden) return;
+    const first = audio.currentTime + 0.06;
+    const go = first + (mode === 'random' ? setDelayMs / 1000 + 1.5 : 3);
+    scheduleStart(audio, mode, first, go, startClips, previewSounds);
+    previewTimer = setTimeout(() => {
+      stopSoundCheck();
+      render();
+    }, (go - first + 0.5) * 1000);
+  } catch {
+    stopSoundCheck();
+    notice('Не удалось проиграть проверку звука. Повтори на этом телефоне.');
+  } finally {
+    preparing = false;
+    render();
+  }
+};
 $('series-apply').onclick = applySeries;
 $('series-clear').onclick = () => { saveSeries(null); render(); };
 $('mode').onchange = () => {
+  stopSoundCheck();
   if ($('mode').value === 'flying') stopStartPreview();
   if ($('mode').value !== 'flying') {
     cameraGeneration += 1;
@@ -1241,9 +1279,10 @@ $('again').onclick = () => {
 };
 document.addEventListener('visibilitychange', () => {
   diagnostic('visibility', { hidden: document.hidden });
+  if (document.hidden) stopSoundCheck();
   if (!document.hidden && session) void stayAwake();
   if (document.hidden && run && !pending) {
-    send({ type: 'cancel', id: run.id });
+    send({ type: 'cancel', id: run.id, reason: 'screen' });
     resetRun();
     notice('Экран был скрыт. Запусти попытку заново.');
     render();

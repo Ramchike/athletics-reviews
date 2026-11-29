@@ -109,6 +109,16 @@ test('two clients pair, arm, reconnect and get the same result with late deliver
   assert.equal(second.mode, 'touch');
   assert.deepEqual(second, await resumed.get('result'));
 
+  start.send({ type: 'prepare', distance: 60, mode: 'random' });
+  const { run: voice } = await start.get('prepare', message => message.run.mode === 'random');
+  await resumed.get('prepare', message => message.run.id === voice.id);
+  assert.ok(voice.go - voice.cue >= 4300 && voice.go - voice.cue < 5400);
+  resumed.send({ type: 'cancel', id: voice.id, reason: 'clock' });
+  const cancelled = await start.get('cancelled');
+  assert.match(cancelled.text, /Часы на финише/);
+  assert.deepEqual(cancelled, await resumed.get('cancelled'));
+  assert.equal(entries.find(entry => entry.event === 'run_cancelled' && entry.runId === voice.id).data.reason, 'clock');
+
   start.send({ type: 'prepare', distance: 60, mode: 'flying' });
   const { run: flying } = await resumed.get('prepare');
   resumed.send({ type: 'armed', id: flying.id });

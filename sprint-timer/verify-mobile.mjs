@@ -21,6 +21,34 @@ try {
   const settings = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, permissions: ['camera'] };
   const start = await browser.newPage(settings);
   const finish = await browser.newPage(settings);
+  await finish.routeWebSocket('**/ws', ws => {
+    const server = ws.connectToServer();
+    const latency = 86;
+    ws.onMessage(message => {
+      if (JSON.parse(message).type === 'sync') setTimeout(() => server.send(message), latency);
+      else server.send(message);
+    });
+    server.onMessage(message => {
+      if (JSON.parse(message).type === 'sync') setTimeout(() => ws.send(message), latency);
+      else ws.send(message);
+    });
+  });
+  await start.addInitScript(() => {
+    window.testStartSounds = [];
+    const create = AudioContext.prototype.createBufferSource;
+    AudioContext.prototype.createBufferSource = function () {
+      const source = create.call(this);
+      const play = source.start;
+      source.start = function (at) {
+        if (at != null && source.buffer?.length > 1) {
+          const samples = source.buffer.getChannelData(0);
+          window.testStartSounds.push({ at, duration: source.buffer.duration, audible: samples.some(value => Math.abs(value) > 0.1) });
+        }
+        return play.call(source, at);
+      };
+      return source;
+    };
+  });
   const errors = [];
   for (const page of [start, finish]) page.on('pageerror', error => errors.push(error.message));
   const shot = (page, name) => page.screenshot({ path: resolve(STVOR_SCREENSHOTS, `${name}.png`), animations: 'disabled' });
@@ -155,9 +183,19 @@ try {
   await tap(finish, 'ready');
   await start.locator('#athlete').selectOption('Рамир');
   await start.locator('#start-form').getByText('100 м', { exact: true }).tap();
+  await start.locator('#mode').selectOption('random');
+  await tap(start, 'check-sound');
+  await start.waitForFunction(() => window.testStartSounds.length === 3);
+  assert.equal(await start.locator('#running').isVisible(), false);
+  await tap(start, 'check-sound');
   await tap(start, 'start-record-button');
   await start.waitForFunction(() => document.querySelector('#start-preview').readyState >= 2);
   await tap(start, 'start-run');
+  await start.waitForFunction(() => window.testStartSounds.length === 6);
+  const [marks, set, goSound] = await start.evaluate(() => window.testStartSounds.slice(-3));
+  assert.ok([marks, set, goSound].every(sound => sound.audible));
+  assert.ok(Math.abs(set.at - marks.at - 3) < 0.001);
+  assert.ok(goSound.at - set.at >= 1.3 && goSound.at - set.at < 2.4);
   await start.waitForFunction(() => !document.querySelector('#result').hidden, undefined, { timeout: 25_000 });
   await finish.waitForFunction(() => !document.querySelector('#result').hidden);
   const time = await finish.locator('#result-time').textContent();

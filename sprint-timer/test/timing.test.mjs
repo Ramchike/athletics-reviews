@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clockSample, crossing, elapsedMs, estimateClock, torsoPoint } from '../public/timing.mjs';
+import { clockSample, crossing, elapsedMs, estimateClock, stableClock, torsoPoint } from '../public/timing.mjs';
 
 test('clock samples separate path delay from server processing time', () => {
   assert.deepEqual(clockSample(100, 630, 642, 172), { offset: 500, rtt: 60 });
@@ -37,4 +37,13 @@ test('clock estimate intersects compatible bounds and increases uncertainty for 
   assert.equal(result.rtt, 10);
   assert.equal(result.offset, 560);
   assert.ok(result.uncertainty > result.rtt / 2);
+});
+
+test('clock readiness follows offset uncertainty even when the round trip exceeds 160 ms', () => {
+  const probes = Array.from({ length: 4 }, (_, i) => ({ offset: 500 + i * 6, rtt: 174, at: 100 }));
+  const clock = estimateClock(probes, 100);
+  assert.equal(clock.rtt, 174);
+  assert.equal(clock.uncertainty, 80);
+  assert.equal(stableClock(clock), true);
+  assert.equal(stableClock({ ...clock, uncertainty: 101 }), false);
 });

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import QRCode from 'qrcode';
 import { elapsedMs } from './public/timing.mjs';
+import { setDelayMs } from './public/start-audio.mjs';
 import { poseVersion } from './public/pose-model.mjs';
 import { clientDiagnostics, createDiagnostics } from './diagnostics.mjs';
 
@@ -22,6 +23,8 @@ const files = new Map([
   ['/capture.mjs', ['public/capture.mjs', 'text/javascript']],
   ...['start', 'connect', 'finish'].map(name => [`/photos/${name}.webp`, [`public/photos/${name}.webp`, 'image/webp']]),
   ['/sound-trigger.mjs', ['public/sound-trigger.mjs', 'text/javascript']],
+  ['/start-audio.mjs', ['public/start-audio.mjs', 'text/javascript']],
+  ...['marks', 'set', 'shot'].map(name => [`/audio/${name}.wav`, [`public/audio/${name}.wav`, 'audio/wav']]),
   ['/finish.mjs', ['public/finish.mjs', 'text/javascript']],
   ['/timing.mjs', ['public/timing.mjs', 'text/javascript']],
   ['/pose.task', ['public/pose.task', 'application/octet-stream']],
@@ -40,6 +43,16 @@ const now = () => performance.now();
 const open = socket => socket?.readyState === WebSocket.OPEN;
 const send = (socket, message) => {
   if (open(socket)) socket.send(JSON.stringify(message));
+};
+
+const cancelReasons = {
+  clock: 'Часы {role} слишком неточны. Дождись готовности обоих телефонов.',
+  screen: 'Створ был скрыт {role}. Открой экран таймера и повтори.',
+  camera: 'Камера {role} остановилась. Проверь её и повтори.',
+  readiness: 'Финиш ещё не готов. Нажми «Финиш готов» на втором телефоне.',
+  audio: 'Звук старта прервался. Проверь его кнопкой «Проверить звук».',
+  late: 'Подтверждение финиша пришло поздно. Повтори с большей паузой.',
+  manual: 'Попытка отменена.',
 };
 
 export function createTimerServer({ origin, tls, diagnostics } = {}) {
@@ -182,7 +195,7 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
       }
       const cue = now() + ([5, 10, 20].includes(message.lead) ? message.lead * 1000 : 1800);
       const go = ['touch', 'sound', 'flying'].includes(message.mode) ? null
-        : cue + (message.mode === 'countdown' ? 3000 : 2100 + Math.random() * 1100);
+        : cue + (message.mode === 'countdown' ? 3000 : setDelayMs + 1300 + Math.random() * 1100);
       room.run = { id: id(), cue, go, mode: message.mode, distance: message.distance, armed: false,
         athlete: typeof message.athlete === 'string' ? message.athlete.trim().slice(0, 40) : '' };
       const series = message.series;
@@ -213,8 +226,11 @@ export function createTimerServer({ origin, tls, diagnostics } = {}) {
     }
     if (message.type === 'cancel') {
       room.run = null;
-      log('run_cancelled', room, role, run.id, { hasStart: Boolean(run.startEvent), hasFinish: Boolean(run.finishEvent) });
-      return broadcast(room, { type: 'cancelled', id: run.id, text: 'Попытка отменена.' });
+      const reason = typeof message.reason === 'string' && Object.hasOwn(cancelReasons, message.reason)
+        ? message.reason : 'manual';
+      log('run_cancelled', room, role, run.id, { reason, hasStart: Boolean(run.startEvent), hasFinish: Boolean(run.finishEvent) });
+      const text = cancelReasons[reason].replace('{role}', role === 'finish' ? 'на финише' : 'на старте');
+      return broadcast(room, { type: 'cancelled', id: run.id, text });
     }
     const rttMs = message.rttMs ?? message.syncMs * 2;
     const detail = {
