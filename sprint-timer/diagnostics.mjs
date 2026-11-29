@@ -2,7 +2,7 @@ import { appendFile, mkdir, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const dayMs = 86_400_000;
-const maxBytes = 4 * 1024 * 1024;
+const maxBytes = 16 * 1024 * 1024;
 const dateKey = time => new Date(time).toISOString().slice(0, 10);
 
 export async function pruneDiagnostics(directory, time = Date.now()) {
@@ -65,7 +65,7 @@ const fields = {
   camera_stopped: [],
   line_check: ['enabled', 'line', 'direction'],
   frame_window: ['windowMs', 'frames', 'skipped', 'badStamp', 'pose', 'torso', 'preGate', 'over85',
-    'meanModelMs', 'maxModelMs', 'meanFrameMs', 'maxFrameMs', 'maxCallbackMs', 'camera', 'line', 'direction'],
+    'meanModelMs', 'maxModelMs', 'meanFrameMs', 'maxFrameMs', 'maxCallbackMs', 'camera', 'line', 'direction', 'frameT', 'check'],
   line_crossing: ['camera', 'frameMs', 'line', 'direction', 'beforeX', 'afterX', 't', 'modelMs', 'check', 'over85'],
   prepare_clock: ['rttMs', 'syncMs', 'offsetMs', 'samples', 'clockOk', 'hidden', 'onTimer', 'ready', 'hasCamera'],
   start_setup_failed: ['reason', 'mode'],
@@ -97,6 +97,15 @@ export function clientDiagnostics(message) {
       : booleans.has(key) ? typeof value === 'boolean' : Number.isFinite(value) && Math.abs(value) <= 1e10) {
       data[key] = value;
     }
+  }
+  const { trace, traceId } = message.data ?? {};
+  if (['line_check', 'line_crossing', 'frame_window'].includes(message.event)
+    && typeof traceId === 'string' && /^[0-9a-f-]{36}$/.test(traceId)) data.traceId = traceId;
+  if (message.event === 'frame_window' && Array.isArray(trace)) {
+    data.trace = trace.slice(0, 120).filter(row => Array.isArray(row) && row.length === 4
+      && Number.isInteger(row[0]) && row[0] >= 0 && row[0] <= 60_000
+      && row.slice(1, 3).every(value => value === null || (Number.isInteger(value) && Math.abs(value) <= 5000))
+      && Number.isInteger(row[3]) && row[3] >= 0 && row[3] <= 3);
   }
   return { event: message.event, data };
 }

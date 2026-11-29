@@ -93,8 +93,15 @@
           <p id="camera-metrics" class="detail"></p>
           <button id="ready" class="primary" disabled>Финиш готов <span>↗</span></button>
           <button id="check-finish" class="quiet" disabled>Проверить проход</button>
+          <p id="check-instructions" class="detail" role="status" hidden></p>
         </div>
       </div>
+      <details id="diagnostic-clips" class="panel" hidden>
+        <summary>Записи диагностики</summary>
+        <p class="detail">Видео проверок и прерванных попыток хранится на этом телефоне.</p>
+        <p id="diagnostic-clip-status" class="detail" role="status"></p>
+        <ul id="diagnostic-clip-list"></ul>
+      </details>
 
       <div id="running" class="panel run" hidden>
         <p id="run-phase" class="eyebrow" aria-live="polite"></p>

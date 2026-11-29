@@ -1,5 +1,5 @@
 const maxClips = 24;
-const maxDuration = 45_000;
+const maxDuration = 120_000;
 let database;
 
 function recordings() {
@@ -55,12 +55,12 @@ export function recordAttempt(stream) {
   }
 }
 
-export async function storeReplay({ id, role, photos, video }) {
+export async function storeReplay({ id, role, photos, video, diagnostic }) {
   if (!photos?.length && !video?.size) return;
   const db = await recordings();
   const transaction = db.transaction('clips', 'readwrite');
   const clips = transaction.objectStore('clips');
-  clips.put({ id, role, photos, video, date: Date.now() });
+  clips.put({ id, role, photos, video, diagnostic, date: Date.now() });
   const cursor = clips.index('date').openCursor(null, 'prev');
   let count = 0;
   cursor.onsuccess = () => {
@@ -71,6 +71,22 @@ export async function storeReplay({ id, role, photos, video }) {
   await new Promise((resolve, reject) => {
     transaction.oncomplete = resolve;
     transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+export async function listDiagnosticClips() {
+  const db = await recordings();
+  return new Promise((resolve, reject) => {
+    const entries = [];
+    const request = db.transaction('clips').objectStore('clips').index('date').openCursor(null, 'prev');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return resolve(entries);
+      const { id, role, date, diagnostic, video } = cursor.value;
+      if (diagnostic && video?.size) entries.push({ id, role, date, diagnostic });
+      cursor.continue();
+    };
   });
 }
 

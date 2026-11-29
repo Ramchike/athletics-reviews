@@ -14,18 +14,23 @@ const browser = await chromium.launch({
     `--use-file-for-fake-video-capture=${resolve(STVOR_CAMERA)}`,
     '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'],
 });
-const server = STVOR_URL ? null : createTimerServer().listen(0, '127.0.0.1');
+const server = STVOR_URL ? null : createTimerServer({ diagnostics: { log() {} } }).listen(0, '127.0.0.1');
 try {
   if (server && !server.listening) await once(server, 'listening');
   const base = STVOR_URL || `http://127.0.0.1:${server.address().port}`;
   const settings = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, permissions: ['camera'] };
   const start = await browser.newPage(settings);
   const finish = await browser.newPage(settings);
+  start.setDefaultTimeout(20_000);
+  finish.setDefaultTimeout(20_000);
+  const finishDiagnostics = [];
   await finish.routeWebSocket('**/ws', ws => {
     const server = ws.connectToServer();
     const sentAt = new Map();
     ws.onMessage(message => {
-      const { type, t0 } = JSON.parse(message);
+      const entry = JSON.parse(message);
+      const { type, t0 } = entry;
+      if (type === 'diagnostic') finishDiagnostics.push(entry);
       if (type !== 'sync') return server.send(message);
       sentAt.set(t0, performance.now());
       setTimeout(() => server.send(message), STVOR_URL ? 55 : 86);
@@ -184,7 +189,38 @@ try {
   assert.equal(await finish.locator('#room-code').textContent(), code);
   await tap(finish, 'camera-button');
   await finish.waitForFunction(() => !document.querySelector('#ready').disabled, undefined, { timeout: 35_000 });
+  await tap(finish, 'check-finish');
+  await finish.getByText(/Проверка ждёт проход слева направо/).waitFor();
+  // The looping camera fixture passes the line right to left.
+  for (let end = Date.now() + 2000; !finishDiagnostics.some(item => item.event === 'line_check') && Date.now() < end;) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const opposite = finishDiagnostics.find(item => item.event === 'line_check')?.data.traceId;
+  assert.ok(opposite);
+  const sawBothSides = () => {
+    const x = finishDiagnostics.filter(item => item.data?.traceId === opposite)
+      .flatMap(item => (item.data.trace ?? []).map(row => row[1]).filter(value => value !== null));
+    return x.some(value => value < 500) && x.some(value => value > 500);
+  };
+  for (let end = Date.now() + 19_000; !sawBothSides() && Date.now() < end;) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  assert.ok(sawBothSides());
+  assert.equal(await finish.locator('#check-finish').textContent(), 'Отменить проверку');
+  console.log('PASS · reverse crossing ignored');
+  await tap(finish, 'check-finish');
   await finish.locator('#direction').selectOption('-1');
+  await tap(finish, 'check-finish');
+  await finish.getByText(/Проход пойман/).waitFor({ timeout: 22_000 });
+  await finish.locator('#diagnostic-clips summary').tap();
+  await finish.waitForFunction(() => document.querySelectorAll('#diagnostic-clip-list li').length === 2);
+  const downloadPending = finish.waitForEvent('download', { timeout: 10_000 });
+  await finish.locator('#diagnostic-clip-list button').first().tap();
+  const download = await downloadPending;
+  assert.match(download.suggestedFilename(), /^stvor-.*-finish\.(mp4|webm)$/);
+  assert.equal(await download.failure(), null);
+  console.log('PASS · check crossing accepted and recording downloaded');
+  await finish.locator('#diagnostic-clips summary').tap();
   await tap(finish, 'ready');
   await start.locator('#athlete').selectOption('Рамир');
   await start.locator('#start-form').getByText('100 м', { exact: true }).tap();
@@ -228,6 +264,16 @@ try {
     await tap(page, 'result-close');
     await page.locator('#current-result').waitFor();
   }
+
+  await tap(start, 'again');
+  await tap(finish, 'again');
+  await tap(start, 'start-run');
+  await finish.waitForFunction(() => !document.querySelector('#running').hidden);
+  await finish.waitForTimeout(800);
+  await tap(finish, 'cancel');
+  await finish.locator('#diagnostic-clips summary').tap();
+  await finish.getByRole('button', { name: /Прерванная попытка/ }).waitFor();
+  console.log('PASS · cancelled attempt recording retained');
 
   await finish.reload();
   await tap(finish, 'athletes-tab');

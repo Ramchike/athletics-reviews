@@ -17,6 +17,7 @@ export async function watchFinish(video, handlers) {
   let stage = 'unsupported';
   let stream;
   let model;
+  let captureFps;
   let began = performance.now();
   try {
     if (!navigator.mediaDevices?.getUserMedia || !video.requestVideoFrameCallback) {
@@ -31,6 +32,7 @@ export async function watchFinish(video, handlers) {
     video.srcObject = stream;
     await video.play();
     const { facingMode: facing, frameRate: fps } = stream.getVideoTracks()[0].getSettings();
+    captureFps = fps;
     diagnostic('camera_open', { facing, fps, width: video.videoWidth, height: video.videoHeight,
       elapsedMs: performance.now() - began });
     stage = 'wasm';
@@ -56,11 +58,11 @@ export async function watchFinish(video, handlers) {
   const priorContext = priorFrame.getContext('2d');
   let previous;
   let frameId;
-  let latest = {};
+  let latest = { captureFps };
   let active = true;
   let captureMode;
   let lastArmed;
-  let lastMetricsAt = -Infinity;
+  let lastMetricsAt = performance.now();
   let framesSinceMetrics = 0;
   let window;
   let lastFrameT;
@@ -73,6 +75,8 @@ export async function watchFinish(video, handlers) {
       ...metrics, frames, camera, line: config.line, direction: config.direction, windowMs: now - at,
       meanModelMs: frames ? modelTotal / frames : undefined,
       meanFrameMs: intervals ? frameTotal / intervals : undefined,
+      traceId: config.traceId,
+      check: Boolean(config.traceId),
     }, config.runId);
     window = null;
   }
@@ -84,18 +88,19 @@ export async function watchFinish(video, handlers) {
     const camera = hasCapture ? 'capture' : 'presentation';
     const t = hasCapture ? metadata.captureTime : metadata.presentationTime;
     const config = handlers.config();
-    if (captureMode !== camera || config.runId !== lastArmed) {
+    if (captureMode !== camera || config.runId !== lastArmed
+      || (window && (config.line !== window.config.line || config.direction !== window.config.direction))) {
       previous = null;
       flushWindow(now);
       lastPresented = lastFrameT = undefined;
     }
     captureMode = camera;
     lastArmed = config.runId;
-    if (window && now - window.at >= 2000) flushWindow(now);
+    if (window && (now - window.at >= 2000 || window.trace.length >= 120)) flushWindow(now);
     if (config.runId && !window) {
       window = { config, at: now, camera, frames: 0, skipped: 0, badStamp: 0, pose: 0, torso: 0,
         preGate: 0, over85: 0, modelTotal: 0, maxModelMs: 0, frameTotal: 0, maxFrameMs: 0,
-        intervals: 0, maxCallbackMs: 0 };
+        intervals: 0, maxCallbackMs: 0, trace: [] };
     }
     if (window) {
       const gap = t - lastFrameT;
@@ -139,6 +144,13 @@ export async function watchFinish(video, handlers) {
         if (pose) window.pose += 1;
         if (point) window.torso += 1;
         if (t < config.go) window.preGate += 1;
+        window.frameT ??= t;
+        window.trace.push([
+          Math.round(t - window.frameT),
+          point ? Math.round(point.x * 1000) : null,
+          point ? Math.round(point.y * 1000) : null,
+          Number(Boolean(pose)) + (t < config.go ? 2 : 0),
+        ]);
       }
       latest = { ...latest, camera, modelMs, point };
       handlers.position?.(point);
@@ -160,7 +172,7 @@ export async function watchFinish(video, handlers) {
       if (straddles) {
         diagnostic('line_crossing', { camera, frameMs: t - previous.t, line: config.line,
           direction: config.direction, beforeX: previous.x, afterX: after.x, t: crossed ?? undefined, modelMs,
-          check: config.runId === 'check-finish', over85: t - previous.t > 85 }, config.runId);
+          check: Boolean(config.traceId), traceId: config.traceId, over85: t - previous.t > 85 }, config.runId);
       }
       if (crossed !== null) {
         flushWindow(now);

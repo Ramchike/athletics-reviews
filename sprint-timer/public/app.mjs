@@ -1,6 +1,6 @@
 import { browserDiagnostics } from './diagnostics.mjs';
 import { clockSample, estimateClock, stableClock } from './timing.mjs';
-import { loadReplay, recordAttempt, storeReplay } from './capture.mjs';
+import { listDiagnosticClips, loadReplay, recordAttempt, storeReplay } from './capture.mjs';
 import { loadStartClips, openAudio, scheduleStart, setDelayMs, stopSounds } from './start-audio.mjs';
 
 const $ = id => document.getElementById(id);
@@ -52,7 +52,7 @@ let cameraGeneration = 0;
 let startStream;
 let openingStartCamera = false;
 let recording;
-let checkingFinish = false;
+let checkingFinish;
 let photo;
 let audio;
 let startClips;
@@ -120,6 +120,7 @@ function applyRoute(next, { focus, scroll = 0 } = {}) {
     localReady = false;
     send({ type: 'ready', ready: false });
   }
+  if (next.page !== 'timer') finishCheck();
   route = next;
   if (next.page === 'athlete') {
     if (athleteDetail !== next.value) {
@@ -253,7 +254,7 @@ function notice(message) {
 }
 
 function resetRun() {
-  recording?.();
+  if (run && recording) saveDiagnosticClip(run.id, recording, 'cancelled', photo);
   recording = null;
   microphone?.stop();
   microphone = null;
@@ -263,12 +264,73 @@ function resetRun() {
   run = pending = null;
 }
 
+function saveDiagnosticClip(id, stop, kind, photos) {
+  if (!stop && !photos) return;
+  const role = session.role;
+  const roomId = diagnosticId;
+  void Promise.resolve(stop?.()).then(async video => {
+    if (!video?.size) throw new Error('No recorded video');
+    await storeReplay({ id, role, photos, video, diagnostic: { roomId, kind } });
+    if ($('diagnostic-clips').open) await showDiagnosticClips();
+  }).catch(() => {
+    if (diagnosticId !== roomId) return;
+    diagnostic('replay_failed', undefined, id);
+    notice('Не удалось сохранить видео диагностики на этом телефоне.');
+  });
+}
+
+function finishCheck(photos) {
+  if (!checkingFinish) return;
+  const { id, stop } = checkingFinish;
+  checkingFinish = null;
+  diagnostic('line_check', { enabled: false, traceId: id });
+  saveDiagnosticClip(id, stop, 'check', photos);
+}
+
+async function showDiagnosticClips() {
+  const list = $('diagnostic-clip-list');
+  const status = $('diagnostic-clip-status');
+  try {
+    const entries = await listDiagnosticClips();
+    status.textContent = entries.length ? '' : 'Записей пока нет.';
+    list.replaceChildren(...entries.map(({ id, role, date, diagnostic }) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'quiet';
+      const label = diagnostic.kind === 'check' ? 'Проверка прохода' : 'Прерванная попытка';
+      button.textContent = `${label} · ${new Date(date).toLocaleString('ru-RU')}`;
+      button.onclick = async () => {
+        try {
+          const { video } = await loadReplay(id, role);
+          const url = URL.createObjectURL(video);
+          const link = document.createElement('a');
+          link.href = url;
+          const extension = video.type.startsWith('video/mp4') ? 'mp4' : 'webm';
+          link.download = `stvor-${diagnostic.roomId ?? 'local'}-${id}-${role}.${extension}`;
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        } catch {
+          status.textContent = 'Не удалось скачать запись.';
+        }
+      };
+      item.append(button);
+      return item;
+    }));
+  } catch {
+    status.textContent = 'Не удалось открыть записи диагностики.';
+  }
+}
+
 function stopSoundCheck() {
   clearTimeout(previewTimer);
   stopSounds(previewSounds);
 }
 
 function leave() {
+  finishCheck();
   resetRun();
   stopSoundCheck();
   cameraGeneration += 1;
@@ -282,7 +344,6 @@ function leave() {
   inviteQr = null;
   text('copy-invite', 'Копировать ссылку');
   $('invite-image').removeAttribute('src');
-  checkingFinish = false;
   localReady = remoteReady = paired = false;
   samples = [];
   save(sessionStorage, storageKey, null);
@@ -377,7 +438,7 @@ function onMessage(message, receivedAt) {
       }
       notice('');
       photo = result = null;
-      checkingFinish = false;
+      finishCheck();
       run = { ...message.run, clock, armed: false };
       const stream = camera ? $('camera').srcObject : startStream;
       recording = recordAttempt(stream);
@@ -694,7 +755,8 @@ async function startCamera() {
         if (generation === cameraGeneration) diagnostic(event, data, id);
       },
       config: () => ({
-        runId: checkingFinish ? 'check-finish' : (run?.armed || run?.cameraArmed) && !pending ? run.id : null,
+        runId: checkingFinish?.id ?? ((run?.armed || run?.cameraArmed) && !pending ? run.id : null),
+        traceId: checkingFinish?.id,
         go: checkingFinish ? -Infinity : run
           ? (run.go ?? (run.mode === 'touch' ? -Infinity : run.cue)) - run.clock.offset : Infinity,
         direction: Number($('direction').value),
@@ -709,13 +771,15 @@ async function startCamera() {
         }
       },
       metrics: metrics => {
-        text('camera-metrics', metrics.point ? 'Туловище видно' : 'Туловище пока не видно');
+        text('camera-metrics', [metrics.point ? 'Туловище видно' : 'Туловище пока не видно',
+          metrics.captureFps && `камера ${Math.round(metrics.captureFps)} кадр/с`,
+          metrics.fps && `обработка ≈ ${metrics.fps} кадр/с`].filter(Boolean).join(' · '));
         render();
       },
       crossed: ({ photos, ...event }) => {
         if (checkingFinish) {
-          checkingFinish = false;
-          notice(`Проход пойман. Между двумя кадрами ${Math.round(event.frameMs)} мс.`);
+          finishCheck(photos);
+          notice(`Проход пойман. Между кадрами ${Math.round(event.frameMs)} мс. Видео в «Записях диагностики».`);
           render();
           return;
         }
@@ -725,7 +789,7 @@ async function startCamera() {
       },
       failed: message => {
         camera = null;
-        checkingFinish = false;
+        finishCheck();
         localReady = false;
         if (role === 'finish') send({ type: 'ready', ready: false });
         if (run && !pending) send({ type: 'cancel', id: run.id, reason: 'camera' });
@@ -851,13 +915,14 @@ function render() {
   $('start-record-button').setAttribute('aria-pressed', String(Boolean(startStream)));
   text('start-record-button', startStream ? 'Выключить запись старта' : 'Включить запись старта');
   show('finish-controls', (finish || (start && flying)) && !result);
+  show('diagnostic-clips', !run && (finish || (start && flying)));
   text('camera-instructions', start
     ? 'Поставь телефон сбоку на высоте груди. Совмести вертикаль со стартовой чертой.'
     : 'Поставь телефон сбоку на высоте груди. Совмести вертикаль с ближним краем финишной черты.');
   show('ready', finish);
   show('camera-button', !camera);
   show('camera-settings', Boolean(camera));
-  $('line').disabled = $('direction').disabled = Boolean(run) || localReady;
+  $('line').disabled = $('direction').disabled = Boolean(run || checkingFinish) || localReady;
   $('start-run').disabled = !ready || preparing || (flying && (!camera?.metrics().camera || checkingFinish));
   const touch = $('mode').value === 'touch';
   const sound = $('mode').value === 'sound';
@@ -873,6 +938,9 @@ function render() {
   $('ready').disabled = !camera?.metrics().camera || !connected || !stableClock(clock) || Boolean(run);
   $('check-finish').disabled = !camera?.metrics().camera || Boolean(run);
   text('check-finish', checkingFinish ? 'Отменить проверку' : 'Проверить проход');
+  show('check-instructions', Boolean(checkingFinish));
+  if (checkingFinish) text('check-instructions', `Проверка ждёт проход ${Number($('direction').value) === 1
+    ? 'слева направо →' : 'справа налево ←'}. После засечки проверка завершится.`);
   $('ready').firstChild.textContent = localReady ? 'Перенастроить финиш ' : 'Финиш готов ';
   show('running', Boolean(run));
   show('result', Boolean(result));
@@ -1216,7 +1284,7 @@ $('mode').onchange = () => {
     cameraGeneration += 1;
     camera?.stop();
     camera = null;
-    checkingFinish = false;
+    finishCheck();
     $('camera-button').disabled = false;
   }
   render();
@@ -1237,7 +1305,7 @@ pad.onkeyup = event => {
 $('camera-button').onclick = startCamera;
 $('line').oninput = () => { $('finish-line').style.left = `${$('line').value}%`; };
 $('ready').onclick = () => {
-  checkingFinish = false;
+  finishCheck();
   notice('');
   localReady = !localReady;
   send({ type: 'ready', ready: localReady });
@@ -1245,15 +1313,24 @@ $('ready').onclick = () => {
   render();
 };
 $('check-finish').onclick = () => {
-  checkingFinish = !checkingFinish;
-  diagnostic('line_check', { enabled: checkingFinish, line: Number($('line').value) / 100,
+  if (checkingFinish) {
+    finishCheck();
+    notice('Проверка завершена вручную.');
+    render();
+    return;
+  }
+  checkingFinish = { id: crypto.randomUUID(), stop: recordAttempt($('camera').srcObject) };
+  diagnostic('line_check', { enabled: true, traceId: checkingFinish.id, line: Number($('line').value) / 100,
     direction: Number($('direction').value) });
-  if (checkingFinish && localReady) {
+  if (localReady) {
     localReady = false;
     send({ type: 'ready', ready: false });
   }
-  notice(checkingFinish ? 'Пройди через линию в выбранном направлении.' : '');
+  notice('');
   render();
+};
+$('diagnostic-clips').ontoggle = () => {
+  if ($('diagnostic-clips').open) void showDiagnosticClips();
 };
 $('cancel').onclick = () => {
   if (!run) return;
@@ -1279,7 +1356,11 @@ $('again').onclick = () => {
 };
 document.addEventListener('visibilitychange', () => {
   diagnostic('visibility', { hidden: document.hidden });
-  if (document.hidden) stopSoundCheck();
+  if (document.hidden) {
+    stopSoundCheck();
+    finishCheck();
+    render();
+  }
   if (!document.hidden && session) void stayAwake();
   if (document.hidden && run && !pending) {
     send({ type: 'cancel', id: run.id, reason: 'screen' });

@@ -51,3 +51,14 @@ test('buffers diagnostics until the same room reconnects and clears them on room
   log.bind('room-b');
   assert.equal(sent.length, 1);
 });
+
+test('keeps bounded torso traces with frame timestamps and drops invalid rows', () => {
+  const traceId = '14a6b5ed-1221-4ee1-a560-34bb2ec6bf85';
+  const { data } = clientDiagnostics({ event: 'frame_window', data: {
+    traceId, frameT: 10240, check: true,
+    trace: [[0, null, null, 0], [17, 450, 625, 1], [33, 'photo', 625, 1], [NaN, 520, 620, 1]],
+  } });
+  assert.deepEqual(data, { traceId, frameT: 10240, check: true, trace: [[0, null, null, 0], [17, 450, 625, 1]] });
+  const batch = Array.from({ length: 180 }, (_, i) => [i * 17, 450, 625, 1]);
+  assert.equal(clientDiagnostics({ event: 'frame_window', data: { trace: batch } }).data.trace.length, 120);
+});
