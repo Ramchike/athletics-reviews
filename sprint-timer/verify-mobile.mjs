@@ -23,14 +23,19 @@ try {
   const finish = await browser.newPage(settings);
   await finish.routeWebSocket('**/ws', ws => {
     const server = ws.connectToServer();
-    const latency = 86;
+    const sentAt = new Map();
     ws.onMessage(message => {
-      if (JSON.parse(message).type === 'sync') setTimeout(() => server.send(message), latency);
-      else server.send(message);
+      const { type, t0 } = JSON.parse(message);
+      if (type !== 'sync') return server.send(message);
+      sentAt.set(t0, performance.now());
+      setTimeout(() => server.send(message), STVOR_URL ? 55 : 86);
     });
     server.onMessage(message => {
-      if (JSON.parse(message).type === 'sync') setTimeout(() => ws.send(message), latency);
-      else ws.send(message);
+      const { type, t0 } = JSON.parse(message);
+      if (type !== 'sync' || !sentAt.has(t0)) return ws.send(message);
+      const elapsed = performance.now() - sentAt.get(t0);
+      sentAt.delete(t0);
+      setTimeout(() => ws.send(message), Math.max(0, 174 - elapsed));
     });
   });
   await start.addInitScript(() => {
