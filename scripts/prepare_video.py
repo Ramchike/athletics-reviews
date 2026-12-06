@@ -22,10 +22,30 @@ def digest(path):
     return h.hexdigest()
 
 
+def extract_interval(source, output, start, end):
+    """Emit every decoded frame in the half-open PTS interval [start, end)."""
+    proc = run([
+        "ffmpeg", "-hide_banner", "-nostdin", "-n", "-copyts", "-i", str(source),
+        "-map", "0:v:0", "-an", "-vf", f"trim=start={start}:end={end},showinfo",
+        "-fps_mode", "passthrough", str(output / "frame-%04d.png"),
+    ])
+    timestamps = re.findall(r"\bn:\s*\d+\s+pts:.*?pts_time:([\d.eE+-]+)", proc.stderr)
+    paths = sorted(output.glob("frame-*.png"), key=lambda path: int(path.stem.split("-")[1]))
+    if not paths or len(paths) != len(timestamps):
+        raise ValueError("Could not match every decoded frame to a presentation timestamp")
+    return [
+        {"file": path.name, "decoded_frame_pts_seconds": float(timestamp)}
+        for path, timestamp in zip(paths, timestamps)
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
-    parser.add_argument("--at", required=True, type=float, nargs="+")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--at", type=float, nargs="+")
+    selection.add_argument("--interval", type=float, nargs=2, metavar=("START", "END"),
+                           help="Every frame with a file timestamp in [START, END)")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     source = args.input.resolve()
@@ -37,8 +57,10 @@ def main():
         parser.error("Результаты должны находиться в новой вложенной папке media/")
     if output.exists():
         parser.error("Папка результата уже существует; выберите новую, чтобы не перезаписать файлы")
-    if any(not math.isfinite(t) or t < 0 for t in args.at):
+    if any(not math.isfinite(t) or t < 0 for t in (args.at or args.interval)):
         parser.error("Время должно быть конечным неотрицательным числом")
+    if args.interval and args.interval[0] >= args.interval[1]:
+        parser.error("--interval requires START < END")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         parser.error("Нужны локальные ffmpeg и ffprobe")
     metadata = json.loads(run([
@@ -63,7 +85,10 @@ def main():
 
     save()
     try:
-        for index, timestamp in enumerate(args.at):
+        if args.interval:
+            result["interval_seconds"] = args.interval
+            result["frames"] = extract_interval(source, output, *args.interval)
+        for index, timestamp in enumerate(args.at or []):
             frame = output / f"frame-{index + 1:03d}.png"
             proc = run([
                 "ffmpeg", "-hide_banner", "-nostdin", "-n", "-copyts",

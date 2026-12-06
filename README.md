@@ -2,6 +2,13 @@
 
 В T3 открой закреплённый проект **«Лёгкая атлетика · 60–100 м»**. Для записей после манежа есть закреплённый дневник тренировок. В новом чате этого проекта также доступны [профиль Рамира](athletes/athlete-a/profile.md), [план](plans/ramir-60-100.md), [журнал](sessions/athlete-a/) и [разборы видео](reviews/athlete-a/).
 
+Для старта прикладывай исходный ролик или папку и пиши, что хочешь понять. Например, «в зелёной футболке, попробовал смотреть ближе; где изменилось движение?». Можно прислать и длинную запись с возвращениями. Тренер сам ищет проходы, показывает выбранный момент и даёт одну команду для следующей плановой попытки. Профиль, журнал и личная гипотеза доступны и в новом чате проекта.
+
+- [Локальные инструменты для кадров и Sports2D](.agents/skills/sprint-video-review/references/tools.md)
+- [Книги, случаи из практики и источники по фазам](.agents/skills/sprint-research/references/coaching.md)
+- [Модели, публичные репозитории и ограничения оценок](.agents/skills/sprint-research/references/models.md)
+- [Запуск и оценка помощников в чистой сессии](evals/README.md)
+
 **Сайт для телефона: https://ramchike.github.io/athletics-reviews/**
 
 **Рамир, план на 60–100 м от 26 ноября.** Около восьми занятий, 60 м ≈ 7,4 с вручную; в октябрьском чате сообщён общий ориентир 100 м — 13,1 вручную. Основной манеж по воскресеньям, иногда есть второй беговой день. У Миши отдельные записи.
@@ -20,7 +27,7 @@
 | Последний разбор видео (вердикты 🟢/🔴/⚪) | [reviews/cards.json](reviews/cards.json), [на сайте](https://ramchike.github.io/athletics-reviews/#/review) |
 | Этапы, упражнения (EN/RU), тренировки | [plans/programme.json](plans/programme.json), [на сайте](https://ramchike.github.io/athletics-reviews/) |
 | Журнал занятий | [sessions/](sessions/) |
-| Разряды, соревнования, исходный большой отчёт | [docs/report.md](docs/report.md), [docs/competitions.md](docs/competitions.md) |
+| Разряды, соревнования, исходный большой отчёт | [Исходный отчёт](docs/archive/report.md), [docs/competitions.md](docs/competitions.md) |
 | Что раздражало в прошлых разборах | [docs/feedback.md](docs/feedback.md) |
 | Исследования и источники | [docs/start-research.md](docs/start-research.md), [docs/start-sources.md](docs/start-sources.md), [docs/sources.md](docs/sources.md) |
 

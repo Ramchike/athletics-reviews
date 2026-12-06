@@ -21,7 +21,8 @@ def main():
     with TemporaryDirectory(dir=dest.parent) as tmp:
         workspace = Path(tmp) / "workspace"
         workspace.mkdir(mode=0o700)
-        for rel in ["AGENTS.md", ".agents/skills", *case["inputs"]]:
+        for rel in ["AGENTS.md", ".agents/skills/sprint-coach", ".agents/skills/sprint-research",
+                    ".agents/skills/sprint-video-review", *case["inputs"]]:
             src, copy = root / rel, workspace / rel
             copy.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
