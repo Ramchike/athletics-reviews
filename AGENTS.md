@@ -4,6 +4,7 @@
 
 - Тренировочные вопросы, план, запись занятия → скилл `sprint-coach` (`.agents/skills/sprint-coach/SKILL.md`).
 - Видео и фото старта, прыжка или упражнения (файл, Google Drive, YouTube) → скилл `sprint-video-review`.
+- Много видео, возвраты и несколько бегунов → [поиск стартов по папке и проверка монтажа](.agents/skills/sprint-video-review/references/start-search.md).
 - Исследование, источники, «пересерчи» → скилл `sprint-research`.
 
 Главное:

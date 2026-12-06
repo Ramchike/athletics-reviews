@@ -132,13 +132,14 @@ def readable_time(seconds):
     return f"{minutes}:{whole:02d},{fraction}"
 
 
-def extract(url, output, times=None, count=12, max_side=1280, lossless=False, interval=None):
+def extract(url, output, times=None, count=12, max_side=1280, lossless=False, interval=None,
+            reader_factory=None):
     output = Path(output).resolve()
     media = Path(__file__).resolve().parents[1] / "media"
     if not output.is_relative_to(media.resolve()) or output == media.resolve() or output.exists():
         raise ValueError("Output must be a new directory within media/")
     output.mkdir(parents=True)
-    reader = RangeReader(url)
+    reader = (reader_factory or RangeReader)(url)
     manifest = {"status": "in_progress", "source_url": url,
                 "original_saved": False, "original_sha256": None,
                 "time_basis": "source presentation timestamps; slow-motion factor unknown",
